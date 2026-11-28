@@ -112,6 +112,20 @@ impl ChatUsage {
         })
     }
 
+    /// Responses 的缓存明细包含在输入总量中，输出总量已包含推理用量。
+    pub(crate) fn from_responses(raw: &Value) -> Option<Self> {
+        let usage = raw.get("usage")?.as_object()?;
+        Some(Self {
+            prompt_tokens: usage.get("input_tokens").and_then(Value::as_u64),
+            completion_tokens: usage.get("output_tokens").and_then(Value::as_u64),
+            total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+            cached_tokens: usage
+                .get("input_tokens_details")
+                .and_then(|details| details.get("cached_tokens"))
+                .and_then(Value::as_u64),
+        })
+    }
+
     pub(crate) fn from_gemini(raw: &Value) -> Option<Self> {
         let usage = raw.get("usageMetadata")?.as_object()?;
         let prompt_tokens = usage.get("promptTokenCount").and_then(Value::as_u64);

@@ -263,7 +263,7 @@ impl AIProvider for OpenAICompatibleProvider {
             parse_openai_compatible_chat_response_value(raw_response)
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 
@@ -312,7 +312,7 @@ impl AIProvider for OpenAICompatibleProvider {
                 .ok_or_else(|| anyhow!("OpenAI Compatible 视觉响应内容为空"))
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 
@@ -357,7 +357,7 @@ impl AIProvider for OpenAICompatibleProvider {
                 .ok_or_else(|| anyhow!("OpenAI Compatible 联网搜索响应内容为空"))
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 }

@@ -20,8 +20,9 @@
 .statistics-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .statistics-model { max-width: 240px; }
 .statistics-model strong, .statistics-model small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.statistics-tools { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
 .statistics-outcome { display: inline-block; padding: 3px 8px; border-radius: 5px; color: var(--green); background: var(--green-soft); font-size: 11px; white-space: nowrap; }
-.statistics-outcome.failed { color: var(--red); background: #fff0ed; }
+.statistics-outcome.failed { color: var(--red); background: #fff0ed; cursor: help; }
 .statistics-outcome.interrupted { color: #8c650d; background: #fff6df; }
 .statistics-pagination { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 .statistics-pagination span { margin-right: auto; color: var(--muted); font-size: 12px; }

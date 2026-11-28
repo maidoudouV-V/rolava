@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use parking_lot::Mutex;
-use rand::distributions::Alphanumeric;
-use rand::Rng;
 use serde_json::Value;
 use tracing::warn;
 
@@ -16,8 +14,7 @@ use super::member_profile::OneBotMemberProfileClient;
 
 const INITIAL_MEMBER_MESSAGE_SCAN: usize = 10;
 const MAX_ACTIVE_MEMORY_USERS: usize = 20;
-const MEMORY_ID_RANDOM_CHARS: usize = 8;
-pub const MAX_USER_MEMORY_CONTENT_CHARS: usize = 1000;
+pub const MAX_USER_MEMORY_CONTENT_CHARS: usize = 500;
 
 /// 不依赖 Actor 活跃成员状态的用户记忆领域服务。
 pub struct UserMemoryService {
@@ -29,51 +26,22 @@ impl UserMemoryService {
         Self { db_manager }
     }
 
-    pub fn create(
-        &self,
-        source: &str,
-        bot_id: &str,
-        user_id: &str,
-        content: &str,
-    ) -> Result<String> {
+    pub fn set(&self, source: &str, bot_id: &str, user_id: &str, content: &str) -> Result<()> {
         let user_id = user_id.trim();
         let content = content.trim();
         if user_id.is_empty() || content.is_empty() {
             anyhow::bail!("QQ 号和记忆内容不能为空");
         }
         Self::validate_content(content)?;
-        let memory_id = self.generate_memory_id()?;
         self.db_manager
-            .insert_user_memory(&memory_id, source, bot_id, user_id, content)?;
-        Ok(memory_id)
-    }
-
-    pub fn update(
-        &self,
-        source: &str,
-        bot_id: &str,
-        user_id: &str,
-        memory_id: &str,
-        content: &str,
-    ) -> Result<()> {
-        let content = content.trim();
-        Self::validate_content(content)?;
-        if !self.db_manager.update_user_memory(
-            source,
-            bot_id,
-            user_id.trim(),
-            memory_id.trim(),
-            content,
-        )? {
-            anyhow::bail!("找不到指定的用户记忆");
-        }
+            .set_user_memory(source, bot_id, user_id, content)?;
         Ok(())
     }
 
-    pub fn delete(&self, source: &str, bot_id: &str, user_id: &str, memory_id: &str) -> Result<()> {
+    pub fn delete(&self, source: &str, bot_id: &str, user_id: &str) -> Result<()> {
         if !self
             .db_manager
-            .delete_user_memory(source, bot_id, user_id.trim(), memory_id.trim())?
+            .delete_user_memory(source, bot_id, user_id.trim())?
         {
             anyhow::bail!("找不到指定的用户记忆");
         }
@@ -91,22 +59,6 @@ impl UserMemoryService {
             );
         }
         Ok(())
-    }
-
-    fn generate_memory_id(&self) -> Result<String> {
-        let mut rng = rand::thread_rng();
-        for _ in 0..20 {
-            let suffix = (&mut rng)
-                .sample_iter(Alphanumeric)
-                .take(MEMORY_ID_RANDOM_CHARS)
-                .map(char::from)
-                .collect::<String>();
-            let memory_id = format!("mem_{}", suffix);
-            if !self.db_manager.user_memory_id_exists(&memory_id)? {
-                return Ok(memory_id);
-            }
-        }
-        anyhow::bail!("生成用户记忆 ID 连续碰撞")
     }
 }
 
@@ -236,80 +188,40 @@ impl UserMemorySession {
                 output.push_str("---\n");
                 continue;
             }
-            let memories = self.db_manager.get_user_memories(
+            let memory = self.db_manager.get_user_memory(
                 &self.target.source,
                 &self.target.bot_id,
                 &user.user_id,
             )?;
             output.push_str("- 记忆：\n");
-            if memories.is_empty() {
-                output.push_str("    没有关于ta的记忆\n");
+            if let Some(memory) = memory {
+                let content = memory.content.replace('\n', "\n    ");
+                output.push_str(&format!(
+                    "    {}\n    最后更新时间：{}\n",
+                    content,
+                    super::format_memory_time(memory.updated_at)?
+                ));
             } else {
-                for memory in memories {
-                    let content = memory.content.replace('\n', "\n        ");
-                    output.push_str(&format!(
-                        "    - ID：{}\n      内容：{}\n      最后更新时间：{}\n",
-                        memory.memory_id,
-                        content,
-                        super::format_memory_time(memory.updated_at)?
-                    ));
-                }
+                output.push_str("    没有关于ta的记忆\n");
             }
             output.push_str("---\n");
         }
         Ok(output.trim_end().to_string())
     }
 
-    /// 为活跃用户新增一条带稳定 ID 的记忆。
-    pub fn create_memory(&self, user_id: &str, content: &str) -> Result<String> {
+    /// 保存活跃用户的完整个人记忆，空内容表示清空。
+    pub fn set_memory(&self, user_id: &str, content: &str) -> Result<String> {
         let user_id = user_id.trim();
         let content = content.trim();
         self.ensure_active_user(user_id)?;
         if content.is_empty() {
-            anyhow::bail!("记忆内容不能为空");
-        }
-        let memory_id = self.memory_service.create(
-            &self.target.source,
-            &self.target.bot_id,
-            user_id,
-            content,
-        )?;
-        Ok(format!("用户记忆添加成功，ID：{}", memory_id))
-    }
-
-    /// 使用提示词中显示的稳定 ID 更新已有记忆。
-    pub fn update_memory(&self, user_id: &str, memory_id: &str, content: &str) -> Result<String> {
-        let user_id = user_id.trim();
-        let memory_id = memory_id.trim();
-        let content = content.trim();
-        self.ensure_active_user(user_id)?;
-        if memory_id.is_empty() {
-            anyhow::bail!("用户记忆 ID 不能为空");
-        }
-        if content.is_empty() {
-            anyhow::bail!("记忆内容不能为空");
-        }
-        self.memory_service.update(
-            &self.target.source,
-            &self.target.bot_id,
-            user_id,
-            memory_id,
-            content,
-        )?;
-        Ok(format!("用户记忆 {} 修改成功", memory_id))
-    }
-
-    /// 删除活动用户的一条记忆。
-    pub fn delete_memory(&self, user_id: &str, memory_id: &str) -> Result<String> {
-        let user_id = user_id.trim();
-        let memory_id = memory_id.trim();
-        self.ensure_active_user(user_id)?;
-        if memory_id.is_empty() {
-            anyhow::bail!("用户记忆 ID 不能为空");
+            self.memory_service
+                .delete(&self.target.source, &self.target.bot_id, user_id)?;
+            return Ok("用户记忆已清空".to_string());
         }
         self.memory_service
-            .delete(&self.target.source, &self.target.bot_id, user_id, memory_id)?;
-        Ok(format!("用户记忆 {} 删除成功", memory_id))
+            .set(&self.target.source, &self.target.bot_id, user_id, content)?;
+        Ok("用户记忆保存成功".to_string())
     }
 
     fn collect_candidates(&self, messages: &[&ChatMessage]) -> Vec<ActiveUserCandidate> {

@@ -92,7 +92,7 @@ impl OpenRouterProvider {
             parse_openrouter_chat_response_value(raw_response)
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 
@@ -358,7 +358,7 @@ impl AIProvider for OpenRouterProvider {
                 .ok_or_else(|| anyhow!("OpenRouter 视觉响应内容为空"))
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 }

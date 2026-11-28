@@ -57,7 +57,10 @@ pub struct RequestRecord {
     pub purpose: String,
     /// 根据实际响应区分正文与工具调用；未取得响应内容时为空。
     pub response_kind: Option<String>,
+    /// 响应实际返回的工具名，按调用顺序保留。
+    pub tool_names: Vec<String>,
     pub outcome: String,
+    pub error_message: Option<String>,
     pub http_status: Option<u16>,
     pub elapsed_ms: u64,
     #[serde(flatten)]

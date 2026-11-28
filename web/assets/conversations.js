@@ -145,9 +145,9 @@ export class ConversationsController {
   userMemoriesHtml() {
     const data = this.detailData.users;
     if (data.error) return `<div class="panel-toolbar"><h3>已保存的用户记忆</h3></div><div class="empty"><strong>群成员读取失败</strong><span>${escapeHtml(data.error)}</span></div>`;
-    const withMemories = data.users.filter(user => user.memories.length);
+    const withMemories = data.users.filter(user => user.memory);
     return `<div class="panel-toolbar"><h3>已保存的用户记忆${data.stale ? "（使用缓存成员）" : ""}</h3><button class="button small" data-add-user-memory><i data-lucide="plus"></i>添加</button></div>
-      <div class="memory-stack">${withMemories.length ? withMemories.map(user => `<div><div class="member-heading"><span class="avatar">${escapeHtml(initial(user.card || user.nickname))}</span><div><strong>${escapeHtml(user.card || user.nickname || user.user_id)}</strong><small>QQ ${escapeHtml(user.user_id)}</small></div></div>${user.memories.map(memory => this.entityHtml(memory.content, memory.id, "user", { userId: user.user_id, meta: `最后更新：${memory.updated_date}` })).join("")}</div>`).join("") : '<div class="empty">当前群成员没有已保存的用户记忆</div>'}</div>`;
+      <div class="memory-stack">${withMemories.length ? withMemories.map(user => `<div><div class="member-heading"><span class="avatar">${escapeHtml(initial(user.card || user.nickname))}</span><div><strong>${escapeHtml(user.card || user.nickname || user.user_id)}</strong><small>QQ ${escapeHtml(user.user_id)}</small></div></div>${this.entityHtml(user.memory.content, "个人记忆", "user", { id: user.user_id, userId: user.user_id, meta: `最后更新：${user.memory.updated_date}` })}</div>`).join("") : '<div class="empty">当前群成员没有已保存的用户记忆</div>'}</div>`;
   }
 
   groupMemoriesHtml() {
@@ -186,24 +186,26 @@ export class ConversationsController {
 
   async editEntity(type, id, userId) {
     if (type === "user") {
-      const user = this.detailData.users.users.find(item => item.user_id === userId); const memory = user.memories.find(item => item.id === id);
-      return this.editUserMemory(user, memory);
+      const user = this.detailData.users.users.find(item => item.user_id === userId);
+      return this.editUserMemory(user);
     }
     if (type === "group") return this.editGroupMemory(this.detailData.groups.items.find(item => String(item.id) === id));
     if (type === "task") return this.editTask(this.detailData.tasks.items.find(item => item.id === id));
   }
 
-  async editUserMemory(user = null, memory = null) {
-    const users = this.detailData.users.users;
-    if (!users.length) return toast("当前没有可选择的会话成员", true);
+  async editUserMemory(user = null) {
+    const members = this.detailData.users.users;
+    if (!members.length) return toast("当前没有可选择的会话成员", true);
+    const users = user ? [user] : members.filter(item => !item.memory);
+    if (!users.length) return toast("所有会话成员已有记忆，请使用编辑按钮修改", true);
+    const memory = user?.memory;
     const values = await openDialog({ title: memory ? "修改用户记忆" : "添加用户记忆", eyebrow: "USER MEMORY", fields: [
       { name: "user_id", label: "用户", type: "select", value: user?.user_id || users[0].user_id, options: users.map(item => ({ value: item.user_id, label: `${item.card || item.nickname || item.user_id} (${item.user_id})` })) },
-      { name: "content", label: "记忆内容", type: "textarea", value: memory?.content || "", rows: 5 },
+      { name: "content", label: "完整个人记忆（最多 500 字）", type: "textarea", value: memory?.content || "", rows: 5, maxChars: 500 },
     ]});
     if (!values) return;
     try {
-      if (memory) await api.put(`/conversations/${this.selectedId}/users/${encodeURIComponent(values.user_id)}/memories/${encodeURIComponent(memory.id)}`, { content: values.content });
-      else await api.post(`/conversations/${this.selectedId}/user-memories`, values);
+      await api.put(`/conversations/${this.selectedId}/users/${encodeURIComponent(values.user_id)}/memory`, { content: values.content });
       toast("用户记忆已保存"); await this.select(this.selectedId);
     } catch (error) { toast(error.message, true); }
   }
@@ -238,9 +240,9 @@ export class ConversationsController {
   }
 
   async deleteEntity(type, id, userId) {
-    if (!window.confirm("确认删除这条内容？此操作无法撤销。")) return;
+    if (!window.confirm(type === "user" ? "确认清空该用户的全部个人记忆？此操作无法撤销。" : "确认删除这条内容？此操作无法撤销。")) return;
     try {
-      if (type === "user") await api.delete(`/conversations/${this.selectedId}/users/${encodeURIComponent(userId)}/memories/${encodeURIComponent(id)}`);
+      if (type === "user") await api.delete(`/conversations/${this.selectedId}/users/${encodeURIComponent(userId)}/memory`);
       if (type === "group") await api.delete(`/conversations/${this.selectedId}/group-memories/${id}`);
       if (type === "task") await api.delete(`/conversations/${this.selectedId}/scheduled-tasks/${encodeURIComponent(id)}`);
       toast("已删除"); await this.select(this.selectedId);

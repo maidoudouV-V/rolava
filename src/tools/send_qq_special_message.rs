@@ -88,7 +88,7 @@ impl Tool for SendQqSpecialMessageTool {
                     "type": "array",
                     "minItems": 1,
                     "items": { "type": "string", "minLength": 1 },
-                    "description": "type 为 image 时必填；系统提供的图片绝对路径数组，例如 /data/images/example.png，不接受 URL；单张不超过 20 MiB，合计不超过 40 MiB"
+                    "description": "type 为 image 时必填；系统提供的图片绝对路径数组，例如 /data/images/example.png，不接受 URL"
                 }
             },
             "required": ["type"],

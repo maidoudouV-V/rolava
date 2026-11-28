@@ -5,10 +5,10 @@ use serde_json::{json, Value};
 
 use super::{parse_arguments, Tool, ToolContext, ToolOutput};
 
-const DESCRIPTION: &str = r#"新增或更新一条你在当前会话中需要长期保留的群记忆。
+const DESCRIPTION: &str = r#"新增或更新一条你在当前会话中需要长期保留的记忆。
+当你想把一件具体的事留作自己在本群的长期记忆时，调用此工具。已有相关记忆时，等有值得补充的新进展、需要纠正的事实或有效期变化，再更新原条目。
 title 是当前会话内的唯一标题。新增前先检查是否已有相关记忆；修改时必须原样使用已有标题。
 新增时必须提供 content 和 retention_days；修改时至少提供其中一项。content 是替换后的完整内容，应保留仍然有效的信息。
-retention_days 为 0 表示长期（永不过期），1～365 表示从当前时间起保留的天数；修改时省略则保持原期限。可在长期与限期之间切换，仅修改期限无需传入 content。
 "#;
 
 #[derive(Debug, Deserialize)]
@@ -50,7 +50,7 @@ impl Tool for SetGroupMemoryTool {
                 },
                 "retention_days": {
                     "type": "integer",
-                    "description": "0 表示长期（永不过期）；1～365 表示从现在起保留的天数；新建必填，修改时省略则保留原期限",
+                    "description": "0 表示长期（永不过期）；1～365 表示从现在起保留的天数；新建必填，修改时省略则保持原期限。可在长期与限期之间切换，仅修改期限无需传入 content。",
                     "minimum": 0,
                     "maximum": 365
                 }

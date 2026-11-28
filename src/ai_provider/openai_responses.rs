@@ -2,6 +2,7 @@ use crate::ai_provider::{
     AIProvider, ChatUsage, ExtraBody, ReasoningPayload, ReasoningState, ToolChatContentPart,
     ToolChatMessage, ToolChatResponse, ToolChatUserContent,
 };
+use crate::request_statistics::{RequestMeasurement, RequestRecorder};
 use crate::tools::{ToolCall, ToolDefinition};
 use anyhow::{anyhow, bail, Context};
 use async_trait::async_trait;
@@ -22,6 +23,7 @@ pub struct OpenAIResponsesProvider {
     max_tokens: Option<i32>,
     reasoning_effort: String,
     extra_body: ExtraBody,
+    request_recorder: Option<RequestRecorder>,
 }
 
 impl OpenAIResponsesProvider {
@@ -46,6 +48,7 @@ impl OpenAIResponsesProvider {
             max_tokens,
             reasoning_effort: reasoning_effort.into(),
             extra_body: ExtraBody::default(),
+            request_recorder: None,
         }
     }
 
@@ -58,6 +61,7 @@ impl OpenAIResponsesProvider {
         &self,
         body: &OpenAIResponsesRequest<'_>,
         operation: &'static str,
+        measurement: &mut RequestMeasurement,
     ) -> anyhow::Result<ToolChatResponse> {
         let body = self.extra_body.merge(body)?;
         trace!(
@@ -74,9 +78,14 @@ impl OpenAIResponsesProvider {
             .bearer_auth(&self.api_key)
             .json(&body)
             .send()
-            .await?;
+            .await
+            .context("OpenAI Responses API 请求发送失败")?;
         let status = response.status();
-        let response_text = response.text().await?;
+        measurement.response_status(status.as_u16());
+        let response_text = response
+            .text()
+            .await
+            .with_context(|| format!("读取 OpenAI Responses 响应正文失败，HTTP {}", status))?;
         trace!(
             provider = "openai_responses",
             status = %status,
@@ -84,8 +93,13 @@ impl OpenAIResponsesProvider {
             "{}原始响应",
             operation
         );
+        let raw_response = serde_json::from_str::<Value>(&response_text);
+        if let Ok(raw) = &raw_response {
+            measurement.response_json(raw);
+        }
         if !status.is_success() {
-            let detail = serde_json::from_str::<Value>(&response_text)
+            let detail = raw_response
+                .as_ref()
                 .ok()
                 .and_then(|body| {
                     body.pointer("/error/message")
@@ -99,10 +113,12 @@ impl OpenAIResponsesProvider {
                 detail
             );
         }
-        parse_openai_responses_response(&response_text)
+        parse_openai_responses_response(
+            raw_response.context("解析 OpenAI Responses 原始 JSON 失败")?,
+        )
     }
 
-    async fn send_chat_completions(
+    async fn send_chat(
         &self,
         messages: &[ToolChatMessage],
         tools: &[ToolDefinition],
@@ -116,7 +132,17 @@ impl OpenAIResponsesProvider {
             tools,
             session_id,
         );
-        self.send_request(&body, "AI Provider ").await
+        let mut measurement = RequestMeasurement::begin(
+            self.request_recorder.as_ref(),
+            "openai_responses",
+            &self.model,
+            "chat",
+        );
+        let result = self
+            .send_request(&body, "AI Provider ", &mut measurement)
+            .await;
+        measurement.complete(&result);
+        result
     }
 }
 
@@ -128,8 +154,7 @@ struct OpenAIResponsesRequest<'a> {
     include: [&'static str; 1],
     #[serde(skip_serializing_if = "Option::is_none")]
     max_output_tokens: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning: Option<OpenAIResponsesReasoning<'a>>,
+    reasoning: OpenAIResponsesReasoning<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<OpenAIResponsesTool<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,8 +165,11 @@ struct OpenAIResponsesRequest<'a> {
 
 #[derive(Serialize)]
 struct OpenAIResponsesReasoning<'a> {
-    effort: &'a str,
-    summary: &'static str,
+    context: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -180,13 +208,14 @@ fn build_openai_responses_request<'a>(
         model,
         input: responses_input(messages),
         store: false,
-        // 无服务端状态时回传加密 reasoning item，供本轮工具循环原样续接。
+        // 无服务端状态时回传加密推理；current_turn 仅让模型使用当前轮次的推理。
         include: ["reasoning.encrypted_content"],
         max_output_tokens: max_tokens,
-        reasoning: (reasoning_effort != "auto").then_some(OpenAIResponsesReasoning {
-            effort: reasoning_effort,
-            summary: "auto",
-        }),
+        reasoning: OpenAIResponsesReasoning {
+            context: "current_turn",
+            effort: (reasoning_effort != "auto").then_some(reasoning_effort),
+            summary: (reasoning_effort != "auto").then_some("auto"),
+        },
         tools,
         tool_choice,
         prompt_cache_key: session_id,
@@ -265,9 +294,7 @@ fn responses_replay_items(reasoning: &ReasoningPayload) -> Option<&[Value]> {
     payload.get("output_items")?.as_array().map(Vec::as_slice)
 }
 
-fn parse_openai_responses_response(response_text: &str) -> anyhow::Result<ToolChatResponse> {
-    let raw_response: Value = serde_json::from_str(response_text)
-        .map_err(|error| anyhow!("解析 OpenAI Responses 原始 JSON 失败：{}", error))?;
+fn parse_openai_responses_response(raw_response: Value) -> anyhow::Result<ToolChatResponse> {
     let status = raw_response
         .get("status")
         .and_then(Value::as_str)
@@ -331,12 +358,7 @@ fn parse_openai_responses_response(response_text: &str) -> anyhow::Result<ToolCh
         }
         .to_string(),
     );
-    let usage = raw_response.get("usage").map(|usage| ChatUsage {
-        prompt_tokens: usage.get("input_tokens").and_then(Value::as_u64),
-        completion_tokens: usage.get("output_tokens").and_then(Value::as_u64),
-        total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
-        cached_tokens: None,
-    });
+    let usage = ChatUsage::from_responses(&raw_response);
     let display_text = (!reasoning_summaries.is_empty()).then(|| reasoning_summaries.join("\n"));
     let replay = (!output.is_empty()).then(|| {
         ReasoningPayload::Structured(json!({
@@ -416,12 +438,16 @@ fn parse_function_call(item: &Value) -> anyhow::Result<ToolCall> {
 
 #[async_trait]
 impl AIProvider for OpenAIResponsesProvider {
+    fn set_request_recorder(&mut self, recorder: RequestRecorder) {
+        self.request_recorder = Some(recorder);
+    }
+
     async fn chat_completions(
         &self,
         messages: &[ToolChatMessage],
         tools: &[ToolDefinition],
     ) -> anyhow::Result<ToolChatResponse> {
-        self.send_chat_completions(messages, tools, None).await
+        self.send_chat(messages, tools, None).await
     }
 
     async fn chat_completions_with_session(
@@ -430,8 +456,7 @@ impl AIProvider for OpenAIResponsesProvider {
         tools: &[ToolDefinition],
         session_id: Option<&str>,
     ) -> anyhow::Result<ToolChatResponse> {
-        self.send_chat_completions(messages, tools, session_id)
-            .await
+        self.send_chat(messages, tools, session_id).await
     }
 
     async fn describe_image(&self, image_data_url: &str, prompt: &str) -> anyhow::Result<String> {
@@ -460,11 +485,22 @@ impl AIProvider for OpenAIResponsesProvider {
             image_data_url_bytes = image_data_url.len(),
             "视觉 Provider 请求"
         );
-        self.send_request(&body, "视觉 Provider ")
-            .await?
-            .content
-            .filter(|content| !content.trim().is_empty())
-            .ok_or_else(|| anyhow!("OpenAI Responses 视觉响应内容为空"))
+        let mut measurement = RequestMeasurement::begin(
+            self.request_recorder.as_ref(),
+            "openai_responses",
+            &self.model,
+            "vision",
+        );
+        let result = async {
+            self.send_request(&body, "视觉 Provider ", &mut measurement)
+                .await?
+                .content
+                .filter(|content| !content.trim().is_empty())
+                .ok_or_else(|| anyhow!("OpenAI Responses 视觉响应内容为空"))
+        }
+        .await;
+        measurement.complete(&result);
+        result
     }
 
     async fn web_search(&self, question: &str) -> anyhow::Result<String> {
@@ -481,23 +517,36 @@ impl AIProvider for OpenAIResponsesProvider {
         );
         body.tools = Some(vec![OpenAIResponsesTool::WebSearch {}]);
         body.tool_choice = Some("required");
-        let response = self.send_request(&body, "联网搜索 Provider ").await?;
-        let searched = response
-            .raw_response
-            .get("output")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.get("type").and_then(Value::as_str) == Some("web_search_call")
-                        && item.get("status").and_then(Value::as_str) == Some("completed")
-                })
-            });
-        if !searched {
-            bail!("OpenAI Responses 未返回已完成的联网搜索调用");
+        let mut measurement = RequestMeasurement::begin(
+            self.request_recorder.as_ref(),
+            "openai_responses",
+            &self.model,
+            "web_search",
+        );
+        let result = async {
+            let response = self
+                .send_request(&body, "联网搜索 Provider ", &mut measurement)
+                .await?;
+            let searched = response
+                .raw_response
+                .get("output")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item.get("type").and_then(Value::as_str) == Some("web_search_call")
+                            && item.get("status").and_then(Value::as_str) == Some("completed")
+                    })
+                });
+            if !searched {
+                bail!("OpenAI Responses 未返回已完成的联网搜索调用");
+            }
+            response
+                .content
+                .filter(|content| !content.trim().is_empty())
+                .ok_or_else(|| anyhow!("OpenAI Responses 联网搜索响应内容为空"))
         }
-        response
-            .content
-            .filter(|content| !content.trim().is_empty())
-            .ok_or_else(|| anyhow!("OpenAI Responses 联网搜索响应内容为空"))
+        .await;
+        measurement.complete(&result);
+        result
     }
 }

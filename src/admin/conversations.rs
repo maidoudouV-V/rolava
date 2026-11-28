@@ -31,11 +31,11 @@ pub(super) fn routes() -> Router<Arc<AdminState>> {
         )
         .route(
             "/conversations/{conversation_id}/user-memories",
-            get(user_memories).post(create_user_memory),
+            get(user_memories),
         )
         .route(
-            "/conversations/{conversation_id}/users/{user_id}/memories/{memory_id}",
-            put(update_user_memory).delete(delete_user_memory),
+            "/conversations/{conversation_id}/users/{user_id}/memory",
+            put(set_user_memory).delete(delete_user_memory),
         )
         .route(
             "/conversations/{conversation_id}/group-memories",
@@ -230,7 +230,7 @@ struct MemberMemoryResponse {
     nickname: String,
     card: String,
     role: String,
-    memories: Vec<Value>,
+    memory: Option<Value>,
 }
 
 async fn user_memories(
@@ -248,18 +248,20 @@ async fn user_memories(
         state
             .db_manager
             .get_user_memories_for_users(&conversation.source, &bot_id, &user_ids)?;
-    let mut by_user = HashMap::<String, Vec<Value>>::new();
+    let mut by_user = HashMap::<String, Value>::new();
     for memory in memories {
-        by_user.entry(memory.user_id).or_default().push(json!({
-            "id": memory.memory_id,
-            "content": memory.content,
-            "updated_date": crate::memory::format_memory_time(memory.updated_at)?,
-        }));
+        by_user.insert(
+            memory.user_id,
+            json!({
+                "content": memory.content,
+                "updated_date": crate::memory::format_memory_time(memory.updated_at)?,
+            }),
+        );
     }
     let users = members
         .into_iter()
         .map(|member| MemberMemoryResponse {
-            memories: by_user.remove(&member.user_id).unwrap_or_default(),
+            memory: by_user.remove(&member.user_id),
             user_id: member.user_id,
             nickname: member.nickname,
             card: member.card,
@@ -270,60 +272,34 @@ async fn user_memories(
 }
 
 #[derive(Deserialize)]
-struct UserMemoryCreate {
-    user_id: String,
-    content: String,
-}
-
-async fn create_user_memory(
-    State(state): State<Arc<AdminState>>,
-    Path(conversation_id): Path<i64>,
-    Json(request): Json<UserMemoryCreate>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let conversation = get_conversation(&state, conversation_id)?;
-    ensure_conversation_member(&state, &conversation, &request.user_id).await?;
-    let memory_id = state.user_memory.create(
-        &conversation.source,
-        &require_bot_id(&state)?,
-        &request.user_id,
-        &request.content,
-    )?;
-    Ok((StatusCode::CREATED, Json(json!({ "id": memory_id }))))
-}
-
-#[derive(Deserialize)]
 struct UserMemoryUpdate {
     content: String,
 }
 
-async fn update_user_memory(
+async fn set_user_memory(
     State(state): State<Arc<AdminState>>,
-    Path((conversation_id, user_id, memory_id)): Path<(i64, String, String)>,
+    Path((conversation_id, user_id)): Path<(i64, String)>,
     Json(request): Json<UserMemoryUpdate>,
 ) -> Result<Json<Value>, ApiError> {
     let conversation = get_conversation(&state, conversation_id)?;
     ensure_conversation_member(&state, &conversation, &user_id).await?;
-    state.user_memory.update(
+    state.user_memory.set(
         &conversation.source,
         &require_bot_id(&state)?,
         &user_id,
-        &memory_id,
         &request.content,
     )?;
-    Ok(Json(json!({ "updated": true })))
+    Ok(Json(json!({ "saved": true })))
 }
 
 async fn delete_user_memory(
     State(state): State<Arc<AdminState>>,
-    Path((conversation_id, user_id, memory_id)): Path<(i64, String, String)>,
+    Path((conversation_id, user_id)): Path<(i64, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let conversation = get_conversation(&state, conversation_id)?;
-    state.user_memory.delete(
-        &conversation.source,
-        &require_bot_id(&state)?,
-        &user_id,
-        &memory_id,
-    )?;
+    state
+        .user_memory
+        .delete(&conversation.source, &require_bot_id(&state)?, &user_id)?;
     Ok(Json(json!({ "deleted": true })))
 }
 

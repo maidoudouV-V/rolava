@@ -200,7 +200,6 @@ impl ChatProcessor {
             "set_group_memory",
             "delete_group_memory",
             "set_user_memory",
-            "delete_user_memory",
             "set_conversation_state",
             "finish_response",
         ]);
@@ -406,10 +405,7 @@ impl ChatProcessor {
                 !result.is_error
                     && matches!(
                         result.tool_name.as_str(),
-                        "set_group_memory"
-                            | "delete_group_memory"
-                            | "set_user_memory"
-                            | "delete_user_memory"
+                        "set_group_memory" | "delete_group_memory" | "set_user_memory"
                     )
             }) {
                 match self.refresh_instruction_prompt(
@@ -463,7 +459,7 @@ impl ChatProcessor {
                 ConversationKind::Group
             ) || tool_round_history
                 .iter()
-                .any(ToolRoundHistory::has_gemini_response))
+                .any(ToolRoundHistory::has_replayable_response))
         {
             match ActiveToolHistory::new(
                 built_context.latest_message_id,

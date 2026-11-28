@@ -399,23 +399,6 @@ impl QQChatContextManager {
             CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run_at
             ON scheduled_tasks (next_run_at ASC);
 
-            CREATE TABLE IF NOT EXISTS user_memories (
-                -- 内部自增主键只负责稳定排序，不暴露给模型。
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                -- 模型修改和删除记忆时使用的稳定随机 ID。
-                memory_id   TEXT    NOT NULL UNIQUE,
-                -- 平台、机器人账号和用户账号共同确定一份用户记忆。
-                source      TEXT    NOT NULL,
-                bot_id      TEXT    NOT NULL,
-                user_id     TEXT    NOT NULL,
-                content     TEXT    NOT NULL,
-                created_at  INTEGER NOT NULL,
-                updated_at  INTEGER NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_user_memories_owner
-            ON user_memories (source, bot_id, user_id, id DESC);
-
             CREATE TABLE IF NOT EXISTS group_memories (
                 -- 内部主键用于稳定排序和标记本轮实际展示的记忆。
                 id                          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -459,6 +442,8 @@ impl QQChatContextManager {
 
             ",
         )?;
+        super::user_memory_compat::migrate(&mut conn)?;
+        conn.execute_batch(super::user_memory::CREATE_TABLE)?;
         let has_source: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('received_images') WHERE name = 'source')",
             [], |row| row.get(0),

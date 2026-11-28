@@ -71,6 +71,12 @@ export function openDialog({ title, eyebrow = "EDIT", fields, submitText = "保�
       event.preventDefault();
       if (!form.reportValidity()) return;
       const values = Object.fromEntries(new FormData(form));
+      const tooLong = fields.find(field => field.maxChars != null && Array.from(String(values[field.name] || "").trim()).length > field.maxChars);
+      if (tooLong) {
+        error.textContent = `${tooLong.label}不能超过 ${tooLong.maxChars} 个字符`;
+        error.hidden = false;
+        return;
+      }
       close();
       dialog.close();
       resolve(values);

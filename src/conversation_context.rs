@@ -4,13 +4,14 @@ use anyhow::Result;
 
 use crate::ai_provider::{ReasoningPayload, ToolChatMessage};
 
-fn has_gemini_response(message: &ToolChatMessage) -> bool {
+fn has_replayable_response(message: &ToolChatMessage) -> bool {
     matches!(
         message,
         ToolChatMessage::Assistant {
             reasoning: Some(ReasoningPayload::Structured(payload)),
             ..
-        } if payload.get("provider").and_then(|value| value.as_str()) == Some("gemini")
+        } if matches!(payload.get("provider").and_then(|value| value.as_str()),
+            Some("gemini" | "openai_responses"))
     )
 }
 
@@ -22,9 +23,9 @@ pub struct ToolRoundHistory {
 }
 
 impl ToolRoundHistory {
-    /// Gemini 原始响应随工具协议保留，签名、上游调用 ID 和内容块用于后续原样回传。
+    /// Gemini 和 Responses 原始响应随工具协议保留，签名、推理和内容块原样回传。
     pub fn new(assistant: ToolChatMessage, tool_results: Vec<ToolChatMessage>) -> Result<Self> {
-        let preserve_response = has_gemini_response(&assistant);
+        let preserve_response = has_replayable_response(&assistant);
         let assistant = match assistant {
             ToolChatMessage::Assistant {
                 content,
@@ -50,8 +51,8 @@ impl ToolRoundHistory {
         messages.extend(self.tool_results.iter().cloned());
     }
 
-    pub fn has_gemini_response(&self) -> bool {
-        has_gemini_response(&self.assistant)
+    pub fn has_replayable_response(&self) -> bool {
+        has_replayable_response(&self.assistant)
     }
 
     fn validate(&self) -> Result<()> {
@@ -131,7 +132,7 @@ impl ActiveToolHistory {
     }
 }
 
-/// 原始模型回复与实际发送的 QQ 气泡对应，回传时保持一个完整 model 消息。
+/// 原始模型回复与实际发送的 QQ 气泡对应，回传时保留完整协议载荷。
 #[derive(Debug)]
 struct AssistantResponseHistory {
     assistant: ToolChatMessage,
@@ -175,7 +176,10 @@ impl RuntimeContextState {
         }
         // 回复的任一气泡被删除或淘汰时回退数据库正文，避免重新引入窗口外的内容。
         self.assistant_responses.retain(|response| {
-            response.message_ids.iter().all(|id| visible_ids.contains(id))
+            response
+                .message_ids
+                .iter()
+                .all(|id| visible_ids.contains(id))
         });
         self.loaded_message_ids.clear();
         self.loaded_message_ids.extend_from_slice(message_ids);
@@ -207,7 +211,7 @@ impl RuntimeContextState {
         assistant: ToolChatMessage,
         message_ids: Vec<i64>,
     ) {
-        if message_ids.is_empty() || !has_gemini_response(&assistant) {
+        if message_ids.is_empty() || !has_replayable_response(&assistant) {
             return;
         }
         if !matches!(
@@ -222,7 +226,7 @@ impl RuntimeContextState {
         });
     }
 
-    /// 原始回复在第一个气泡的位置回传，其余气泡跳过，避免重复发送同一 model 响应。
+    /// 原始回复在第一个气泡的位置回传，其余气泡跳过，避免重复回传同一响应。
     pub fn append_assistant_response(
         &self,
         message_id: i64,

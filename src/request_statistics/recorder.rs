@@ -78,7 +78,9 @@ impl RequestMeasurement {
                     .unwrap_or("unknown")
                     .to_string(),
                 response_kind: None,
+                tool_names: Vec::new(),
                 outcome: "interrupted".into(),
+                error_message: None,
                 http_status: None,
                 elapsed_ms: 0,
                 usage: ChatUsage::default(),
@@ -109,21 +111,80 @@ impl RequestMeasurement {
                     ChatUsage::from_chat_completions(raw).unwrap_or_default()
                 }
                 "gemini" => ChatUsage::from_gemini(raw).unwrap_or_default(),
+                "openai_responses" => ChatUsage::from_responses(raw).unwrap_or_default(),
                 _ => ChatUsage::default(),
             };
             record.response_kind = response_kind(&record.provider_type, raw).map(str::to_string);
+            record.tool_names = response_tool_names(&record.provider_type, raw);
         }
     }
 
-    pub fn complete(&mut self, success: bool) {
+    pub fn complete<T>(&mut self, result: &anyhow::Result<T>) {
         if let Some(record) = &mut self.record {
-            record.outcome = if success { "success" } else { "failed" }.into();
+            record.outcome = if result.is_ok() { "success" } else { "failed" }.into();
+            record.error_message = result.as_ref().err().map(|error| format!("{error:#}"));
         }
     }
 }
 
+fn response_tool_names(provider: &str, raw: &Value) -> Vec<String> {
+    let calls = match provider {
+        "openai_responses" => raw.get("output"),
+        "gemini" => raw.pointer("/candidates/0/content/parts"),
+        "openrouter" | "openai_compatible" => raw.pointer("/choices/0/message/tool_calls"),
+        _ => None,
+    };
+    calls
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|call| match provider {
+            "openai_responses" => match call.get("type").and_then(Value::as_str) {
+                Some("function_call") => call.get("name").and_then(Value::as_str),
+                Some("web_search_call") => Some("web_search"),
+                _ => None,
+            },
+            "gemini" => call.pointer("/functionCall/name").and_then(Value::as_str),
+            _ => call.pointer("/function/name").and_then(Value::as_str),
+        })
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn response_kind(provider: &str, raw: &Value) -> Option<&'static str> {
     let (has_text, has_tools) = match provider {
+        "openai_responses" => {
+            let output = raw.get("output")?.as_array()?;
+            (
+                output.iter().any(|item| {
+                    item.get("type").and_then(Value::as_str) == Some("message")
+                        && item
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .is_some_and(|parts| {
+                                parts.iter().any(|part| {
+                                    match part.get("type").and_then(Value::as_str) {
+                                        Some("output_text") => part.get("text"),
+                                        Some("refusal") => part.get("refusal"),
+                                        _ => None,
+                                    }
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|text| !text.trim().is_empty())
+                                })
+                            })
+                }) || raw
+                    .get("output_text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                output.iter().any(|item| {
+                    matches!(
+                        item.get("type").and_then(Value::as_str),
+                        Some("function_call" | "web_search_call")
+                    )
+                }),
+            )
+        }
         "gemini" => {
             let parts = raw.pointer("/candidates/0/content/parts")?.as_array()?;
             (

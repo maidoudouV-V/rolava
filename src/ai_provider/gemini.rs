@@ -198,7 +198,7 @@ impl AIProvider for GeminiProvider {
             chat::parse_response_value(raw, &self.model)
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 
@@ -250,7 +250,7 @@ impl AIProvider for GeminiProvider {
             extract_gemini_text(&parsed).ok_or_else(|| anyhow!("Gemini 视觉响应内容为空"))
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 
@@ -277,7 +277,7 @@ impl AIProvider for GeminiProvider {
             extract_gemini_text(&parsed).ok_or_else(|| anyhow!("Gemini 联网搜索响应内容为空"))
         }
         .await;
-        measurement.complete(result.is_ok());
+        measurement.complete(&result);
         result
     }
 }

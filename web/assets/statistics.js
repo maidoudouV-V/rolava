@@ -19,7 +19,7 @@ const purposeNames = {
   history_summary: "历史摘要", memory_review: "记忆整理", model_test: "模型测试",
 };
 const responseKindNames = { text: "文本", tool: "工具", text_tool: "文本 / 工具", empty: "无正文或工具" };
-const providerNames = { openrouter: "OpenRouter", gemini: "Gemini", openai_compatible: "OpenAI Compatible" };
+const providerNames = { openrouter: "OpenRouter", gemini: "Gemini", openai_compatible: "OpenAI Compatible", openai_responses: "OpenAI Responses" };
 const outcomeNames = { success: "成功", failed: "失败", interrupted: "中断" };
 
 function dateInput(timestamp) {
@@ -179,13 +179,21 @@ export class StatisticsController {
       const elapsed = item.elapsed_ms < 1000 ? `${item.elapsed_ms} ms` : `${(item.elapsed_ms / 1000).toFixed(2)} s`;
       const statusClass = Object.hasOwn(outcomeNames, item.outcome) ? item.outcome : "interrupted";
       const status = outcomeNames[item.outcome] || "未知";
+      const responseKind = item.outcome === "failed" ? "错误" : responseKindNames[item.response_kind] || "—";
+      const toolNames = item.tool_names || [];
+      const toolTitle = toolNames.length ? `调用工具：\n${toolNames.join("\n")}`
+        : item.response_kind === "tool" || item.response_kind === "text_tool" ? "工具名未记录" : "";
+      const responseType = toolTitle
+        ? `<span class="statistics-tools" title="${escapeHtml(toolTitle)}">${escapeHtml(responseKind)}</span>`
+        : escapeHtml(responseKind);
+      const failureTitle = item.outcome === "failed" ? ` title="${escapeHtml(item.error_message || "失败原因未记录")}"` : "";
       return `<tr>
         <td class="statistics-time">${escapeHtml(timeFormat.format(new Date(item.started_at * 1000)))}</td>
         <td><strong>${escapeHtml(item.provider_name)}</strong><small>${escapeHtml(providerNames[item.provider_type] || item.provider_type)}</small></td>
         <td class="statistics-model"><strong title="${escapeHtml(item.model_name)}">${escapeHtml(item.model_name || item.model)}</strong><small title="${escapeHtml(item.model)}">${escapeHtml(item.model)}</small></td>
         <td>${escapeHtml(purposeNames[item.purpose] || "未标注")}</td>
-        <td>${escapeHtml(responseKindNames[item.response_kind] || "未取得响应")}</td>
-        <td><span class="statistics-outcome ${statusClass}">${status}</span>${item.http_status && item.http_status >= 400 ? `<small>HTTP ${item.http_status}</small>` : ""}</td>
+        <td>${responseType}</td>
+        <td><span class="statistics-outcome ${statusClass}"${failureTitle}>${status}</span>${item.http_status && item.http_status >= 400 ? `<small>HTTP ${item.http_status}</small>` : ""}</td>
         <td class="statistics-number">${tokenText(item.prompt_tokens)}</td>
         <td class="statistics-number">${tokenText(item.completion_tokens)}</td>
         <td class="statistics-number">${tokenText(item.total_tokens)}</td>

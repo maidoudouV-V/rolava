@@ -5,7 +5,7 @@ use anyhow::{bail, Result};
 
 use super::{
     AgentWebSearchTool, CreateScheduledTaskTool, DeleteGroupMemoryTool, DeleteScheduledTaskTool,
-    DeleteUserMemoryTool, FinishResponseTool, GetScheduledTaskTool, ReadContentTool, RunScriptTool,
+    FinishResponseTool, GetScheduledTaskTool, ReadContentTool, RunScriptTool,
     SendQqSpecialMessageTool, SetConversationStateTool, SetGroupMemoryTool, SetUserMemoryTool,
     Tool, ToolCall, ToolContext, ToolDefinition, ToolResult, UpdateScheduledTaskTool,
     WaitForReplyTool,
@@ -49,7 +49,6 @@ impl ToolRegistry {
                 registry.register(DeleteGroupMemoryTool).unwrap();
             }
             registry.register(SetUserMemoryTool).unwrap();
-            registry.register(DeleteUserMemoryTool).unwrap();
         }
         registry.register(WaitForReplyTool::new()).unwrap();
         registry.register(CreateScheduledTaskTool).unwrap();

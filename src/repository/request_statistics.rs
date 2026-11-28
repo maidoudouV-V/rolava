@@ -45,7 +45,9 @@ impl RequestStatisticsStore {
                 operation TEXT NOT NULL,
                 purpose TEXT NOT NULL,
                 response_kind TEXT,
+                tool_names TEXT NOT NULL DEFAULT '[]',
                 outcome TEXT NOT NULL,
+                error_message TEXT,
                 http_status INTEGER,
                 elapsed_ms INTEGER NOT NULL,
                 prompt_tokens INTEGER,
@@ -80,6 +82,15 @@ impl RequestStatisticsStore {
             if legacy_schema {
                 // 旧结构无法还原调用用途和响应类型，仅清空该结构的统计明细。
                 transaction.execute("DELETE FROM ai_requests", [])?;
+            }
+            if !columns.iter().any(|column| column == "error_message") {
+                transaction
+                    .execute_batch("ALTER TABLE ai_requests ADD COLUMN error_message TEXT;")?;
+            }
+            if !columns.iter().any(|column| column == "tool_names") {
+                transaction.execute_batch(
+                    "ALTER TABLE ai_requests ADD COLUMN tool_names TEXT NOT NULL DEFAULT '[]';",
+                )?;
             }
             for column in [
                 "input_price_per_million",
@@ -118,9 +129,9 @@ impl RequestStatisticsStore {
                 outcome, http_status, elapsed_ms, prompt_tokens, completion_tokens,
                 total_tokens, cached_tokens, purpose, response_kind,
                 input_price_per_million, output_price_per_million,
-                cache_read_price_per_million, estimated_cost_usd
+                cache_read_price_per_million, estimated_cost_usd, error_message, tool_names
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                       ?16, ?17, ?18, ?19)",
+                       ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 record.started_at,
                 record.provider_type,
@@ -141,6 +152,8 @@ impl RequestStatisticsStore {
                 record.cost.output_price_per_million,
                 record.cost.cache_read_price_per_million,
                 record.cost.estimated_cost_usd,
+                record.error_message,
+                serde_json::to_string(&record.tool_names)?,
             ],
         )?;
         Ok(())
@@ -209,7 +222,7 @@ impl RequestStatisticsStore {
                     outcome, http_status, elapsed_ms, prompt_tokens, completion_tokens,
                     total_tokens, cached_tokens, purpose, response_kind,
                     input_price_per_million, output_price_per_million,
-                    cache_read_price_per_million, estimated_cost_usd
+                    cache_read_price_per_million, estimated_cost_usd, error_message, tool_names
              FROM ai_requests
              WHERE started_at >= ?1 AND started_at < ?2
                {purpose_filter}
@@ -220,6 +233,14 @@ impl RequestStatisticsStore {
             .query_map(
                 params![start, end, purpose, cursor_time, cursor_id, limit + 1],
                 |row| {
+                    let tool_names_json: String = row.get(21)?;
+                    let tool_names = serde_json::from_str(&tool_names_json).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            21,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?;
                     Ok(RequestRecord {
                         id: row.get(0)?,
                         started_at: row.get(1)?,
@@ -230,7 +251,9 @@ impl RequestStatisticsStore {
                         operation: row.get(6)?,
                         purpose: row.get(14)?,
                         response_kind: row.get(15)?,
+                        tool_names,
                         outcome: row.get(7)?,
+                        error_message: row.get(20)?,
                         http_status: row.get(8)?,
                         elapsed_ms: row.get(9)?,
                         usage: ChatUsage {

@@ -5,16 +5,24 @@ use serde_json::{json, Value};
 
 use super::{parse_arguments, Tool, ToolContext, ToolOutput};
 
-const DESCRIPTION: &str = r#"新增或更新一条关于指定群友或好友的长期记忆。
-user_id 必须使用最近活跃用户中显示的真实 QQ 号。
-省略 memory_id 时新增；已有相同主题的记忆时，必须传入对方记忆中显示的 `mem_...` 稳定 ID 进行更新，避免重复。指定 ID 不存在时会报错，不会新增。
-content 是保存后的完整记忆内容，不是补丁；更新时保留仍然有效的信息，删去被明确纠正的旧内容。"#;
+const DESCRIPTION: &str = r#"更新指定群友或好友的长期个人记忆（整篇覆写）。
+有值得长期保留的新信息，或需要纠正、删除旧记忆时调用：如对方的名字外号、相处偏好与避雷点、长期背景，或用户明确要求记住的资料。
+严禁写入：带具体时间的提醒/待办（应使用定时任务工具）、一次性日常琐事、明显玩梗或吹牛。
+content 参考格式（只写已确认信息，不强行填入未知内容）：
+## 名字
+- 别称、游戏ID、真名
+
+## 相处方式
+- 怎么叫他、聊天习惯
+
+## 关于他
+- 要求记住的资料、长期背景与喜好
+"#;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetUserMemoryArgs {
     pub user_id: String,
-    pub memory_id: Option<String>,
     pub content: String,
 }
 
@@ -39,15 +47,9 @@ impl Tool for SetUserMemoryTool {
                     "description": "最近活跃用户中显示的真实 QQ 号",
                     "minLength": 1
                 },
-                "memory_id": {
-                    "type": "string",
-                    "description": "更新时必须传入对方已有记忆的稳定 ID；新增时省略",
-                    "pattern": "^mem_[A-Za-z0-9]{8}$"
-                },
                 "content": {
                     "type": "string",
-                    "description": "需要长期保留的关于对方的完整记忆",
-                    "minLength": 1,
+                    "description": "会替换该用户的全部记忆。更新时保留仍有效的内容、删去已被纠正的旧内容，并在字数限制内精简整理，最多 500 个字符；传入空字符串会清空全部个人记忆",
                     "maxLength": crate::memory::MAX_USER_MEMORY_CONTENT_CHARS
                 }
             },
@@ -58,13 +60,10 @@ impl Tool for SetUserMemoryTool {
 
     async fn execute(&self, context: &ToolContext, arguments: &str) -> Result<ToolOutput> {
         let arguments: SetUserMemoryArgs = parse_arguments(self.name(), arguments)?;
-        let memory = &context.conversation.user_memory;
-        let result = match arguments.memory_id.as_deref() {
-            Some(memory_id) => {
-                memory.update_memory(&arguments.user_id, memory_id, &arguments.content)?
-            }
-            None => memory.create_memory(&arguments.user_id, &arguments.content)?,
-        };
+        let result = context
+            .conversation
+            .user_memory
+            .set_memory(&arguments.user_id, &arguments.content)?;
         Ok(ToolOutput::text(result))
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: image-generator
-description: 根据文字生成图片，或使用已有图片进行编辑；适用于用户要求创作、修改或合成图片时。
+description: 根据文字生成图片，或使用已有图片进行编辑；适用于用户要求创作、修改或合成图片时。在非常合适的场景下也能用于编辑或生成表情包。
 metadata:
   openclaw:
     requires:
