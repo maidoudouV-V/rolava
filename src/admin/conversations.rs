@@ -18,6 +18,7 @@ use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::Duration};
+use tracing::debug;
 
 const GROUP_MEMBER_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -85,6 +86,21 @@ async fn conversations(
         cursor,
         query.limit.unwrap_or(30),
     )?;
+    if rows.iter().any(|row| {
+        row.conversation.kind == "group"
+            && state
+                .runtime
+                .group(&row.conversation.source_conversation_id)
+                .is_none()
+    }) && state.runtime.begin_group_refresh()
+    {
+        let onebot = state.onebot.clone();
+        tokio::spawn(async move {
+            if let Err(error) = onebot.fetch_group_ids().await {
+                debug!(error = %format!("{error:#}"), "刷新会话群名失败");
+            }
+        });
+    }
     let requested_limit = query.limit.unwrap_or(30).clamp(1, 100) as usize;
     let next_cursor = (rows.len() == requested_limit)
         .then(|| {

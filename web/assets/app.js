@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { ConfigController } from "./config.js";
-import { ConversationsController } from "./conversations.js";
+import { ConversationsController, needsGroupName } from "./conversations.js";
 import { LogsController } from "./logs.js";
 import { PromptController } from "./prompts.js";
 import { SkillsController } from "./skills.js";
@@ -16,6 +16,8 @@ const configPages = new Set(["connection", "models", "behavior", "access"]);
 let initialized = false;
 let dirty = false;
 let startedAt = null;
+let recentNeedsGroupNames = false;
+let refreshingGroupNames = false;
 
 const companionMessages = [
   "正在关注每一段对话",
@@ -84,6 +86,7 @@ async function enterApp() {
   const results = await Promise.allSettled([loadStatus(), loadRecent(), conversations.load(), config.load(), prompts.load(), skills.load()]);
   for (const result of results) if (result.status === "rejected") toast(result.reason.message, true);
   refreshIcons();
+  window.setInterval(refreshGroupNames, 10000);
 }
 
 function showPage(page) {
@@ -154,8 +157,25 @@ async function loadStatus() {
 
 async function loadRecent() {
   const response = await api.get("/conversations?kind=all&limit=4");
+  recentNeedsGroupNames = response.items.some(needsGroupName);
   const container = document.getElementById("recent-conversations");
   container.innerHTML = response.items.length ? response.items.map(item => `<button class="recent-item" data-open-conversation="${item.id}"><span class="avatar ${item.kind === "direct" ? "direct" : ""}">${escapeHtml(initial(item.title))}</span><span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.latest_sender_name ? `${item.latest_sender_name}：${item.latest_content || ""}` : item.latest_content || "暂无消息")}</small></span><time>${formatTime(item.latest_message_at)}</time></button>`).join("") : '<div class="empty">当前没有会话</div>';
+}
+
+async function refreshGroupNames() {
+  if (refreshingGroupNames || !api.token || document.hidden) return;
+  refreshingGroupNames = true;
+  try {
+    if (document.querySelector("#page-conversations.active")) {
+      await conversations.refreshMissingGroupNames();
+    } else if (recentNeedsGroupNames && document.querySelector("#page-overview.active")) {
+      await loadRecent();
+    }
+  } catch (_) {
+    // 下一轮轮询会恢复刷新。
+  } finally {
+    refreshingGroupNames = false;
+  }
 }
 
 function formatDuration(seconds) {

@@ -1,9 +1,9 @@
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// 管理页面只读的群资料；由启动同步和聊天流程主动填充。
+/// 管理页面使用的群资料，由 OneBot 查询填充。
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeGroupInfo {
     pub group_id: String,
@@ -39,6 +39,7 @@ pub struct RuntimeState {
     bot_id: RwLock<Option<String>>,
     bot_name: RwLock<Option<String>>,
     groups: RwLock<HashMap<String, RuntimeGroupInfo>>,
+    last_group_refresh: Mutex<Option<Instant>>,
     group_members: RwLock<HashMap<String, CachedGroupMembers>>,
     last_event_at: RwLock<Option<i64>>,
     onebot_online: RwLock<Option<bool>>,
@@ -79,12 +80,29 @@ impl RuntimeState {
         *self.onebot_online.read()
     }
 
-    pub fn update_group(&self, group: RuntimeGroupInfo) {
+    pub fn update_group(&self, mut group: RuntimeGroupInfo) {
+        let name = group.name.trim();
+        if name.is_empty()
+            || name == group.group_id
+            || name.strip_prefix("QQ ").map(str::trim) == Some(group.group_id.as_str())
+        {
+            return;
+        }
+        group.name = name.to_string();
         self.groups.write().insert(group.group_id.clone(), group);
     }
 
     pub fn group(&self, group_id: &str) -> Option<RuntimeGroupInfo> {
         self.groups.read().get(group_id).cloned()
+    }
+
+    pub fn begin_group_refresh(&self) -> bool {
+        let mut last = self.last_group_refresh.lock();
+        if last.is_some_and(|attempt| attempt.elapsed() < Duration::from_secs(30)) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        true
     }
 
     pub fn cached_group_members(&self, group_id: &str) -> Option<CachedGroupMembers> {

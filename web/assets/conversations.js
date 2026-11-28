@@ -1,6 +1,22 @@
 import { api } from "./api.js";
 import { escapeHtml, formatTime, initial, openDialog, refreshIcons, toast } from "./ui.js";
 
+export function needsGroupName(item) {
+  return item?.kind === "group" && (!item.title || item.title === item.source_id || item.title === `QQ ${item.source_id}`);
+}
+
+function updateGroupNames(items, names) {
+  let changed = false;
+  for (const item of items) {
+    const name = needsGroupName(item) && names[item.source_id];
+    if (name) {
+      item.title = name;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 export class ConversationsController {
   constructor() {
     this.kind = "all";
@@ -19,6 +35,7 @@ export class ConversationsController {
       if (row) this.select(Number(row.dataset.conversationId));
     });
     document.getElementById("load-conversations").addEventListener("click", () => this.load(false));
+    document.getElementById("conversation-detail").addEventListener("click", event => this.handleDetailAction(event));
     this.messagePollTimer = window.setInterval(() => this.pollMessages(), 1500);
   }
 
@@ -45,6 +62,30 @@ export class ConversationsController {
       <span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.latest_sender_name ? `${item.latest_sender_name}：${item.latest_content || ""}` : item.latest_content || "暂无消息")}</small></span>
       <span>${item.latest_message_at ? `<time>${formatTime(item.latest_message_at)}</time>` : ""}</span>
     </button>`).join("");
+  }
+
+  async refreshMissingGroupNames() {
+    const missing = new Set([...this.items, this.detailData?.conversation].filter(needsGroupName).map(item => item.source_id));
+    if (!missing.size) return;
+
+    const names = Object.create(null);
+    const query = new URLSearchParams({ kind: "group", limit: "100" });
+    do {
+      const page = await api.get(`/conversations?${query}`);
+      for (const item of page.items) {
+        if (!needsGroupName(item) && missing.delete(item.source_id)) names[item.source_id] = item.title;
+      }
+      if (!page.next_cursor) break;
+      query.set("cursor", page.next_cursor);
+    } while (missing.size);
+
+    if (updateGroupNames(this.items, names)) this.renderList();
+    const conversation = this.detailData?.conversation;
+    if (conversation && updateGroupNames([conversation], names)) {
+      const identity = document.querySelector("#conversation-detail .detail-identity");
+      identity.querySelector("h2").textContent = conversation.title;
+      identity.querySelector(".avatar").textContent = initial(conversation.title);
+    }
   }
 
   async select(id) {
@@ -78,7 +119,7 @@ export class ConversationsController {
         <section class="tab-panel" data-panel="groups">${this.groupMemoriesHtml()}</section>
         <section class="tab-panel" data-panel="tasks">${this.tasksHtml()}</section>
       </div>`;
-    this.bindDetailEvents();
+    this.bindDetailTabs();
     refreshIcons();
     requestAnimationFrame(() => {
       const body = document.querySelector("#conversation-detail .detail-body");
@@ -164,14 +205,13 @@ export class ConversationsController {
     return `<article class="entity-item"><div><h4>${escapeHtml(title)}</h4>${data.meta ? `<small>${escapeHtml(data.meta)}</small>` : ""}<p>${escapeHtml(content)}</p></div><div class="entity-actions"><button data-edit="${type}" data-id="${escapeHtml(data.id ?? title)}" data-user-id="${escapeHtml(data.userId || "")}" title="编辑"><i data-lucide="pencil"></i></button><button data-delete="${type}" data-id="${escapeHtml(data.id ?? title)}" data-user-id="${escapeHtml(data.userId || "")}" title="删除"><i data-lucide="trash-2"></i></button></div></article>`;
   }
 
-  bindDetailEvents() {
+  bindDetailTabs() {
     const root = document.getElementById("conversation-detail");
     root.querySelector(".detail-tabs").addEventListener("click", event => {
       const button = event.target.closest("[data-tab]"); if (!button) return;
       root.querySelectorAll("[data-tab]").forEach(item => item.classList.toggle("active", item === button));
       root.querySelectorAll("[data-panel]").forEach(panel => panel.classList.toggle("active", panel.dataset.panel === button.dataset.tab));
     });
-    root.addEventListener("click", event => this.handleDetailAction(event));
   }
 
   async handleDetailAction(event) {

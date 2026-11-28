@@ -22,6 +22,7 @@ use crate::tools::ToolRegistry;
 use crate::transport::message::{Conversation, ConversationKind, MessageTarget};
 
 const COMPRESSION_RUN_HOUR: u32 = 3;
+const AUTOMATIC_MEMORY_REVIEW_ENABLED: bool = false;
 
 /// 按会话和统计日调用主模型，将已经结束的聊天记录压缩为长期摘要。
 pub struct HistoryCompressionService {
@@ -106,7 +107,8 @@ impl HistoryCompressionService {
             pending: tasks.len(),
             ..CompressionStats::default()
         };
-        let memory_enabled = ToolRegistry::is_enabled(&self.app_config.app.enabled_actions, "memory");
+        let memory_review_enabled = AUTOMATIC_MEMORY_REVIEW_ENABLED
+            && ToolRegistry::is_enabled(&self.app_config.app.enabled_actions, "memory");
         let mut review_batches: BTreeMap<i64, (PendingDailySummary, String)> = BTreeMap::new();
 
         // 每个统计日独立失败，不能让一条超长记录阻塞其它会话的补偿任务。
@@ -120,7 +122,7 @@ impl HistoryCompressionService {
             match self.compress_task(&task).await {
                 Ok(Some(summary)) => {
                     stats.inserted += 1;
-                    if memory_enabled {
+                    if memory_review_enabled {
                         let (_, summaries) = review_batches.entry(task.conversation_id)
                             .or_insert_with(|| (task.clone(), String::new()));
                         if !summaries.is_empty() {
