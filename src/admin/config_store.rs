@@ -1,4 +1,6 @@
-use crate::config::{AppConfig, ModelConfig, SkillEnvironmentGroups};
+use crate::config::{
+    AppConfig, ModelConfig, SkillEnvironmentGroups, MAX_HISTORY_MESSAGES, MAX_HISTORY_SUMMARY_DAYS,
+};
 use crate::tools::ToolRegistry;
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -285,14 +287,25 @@ fn resolve_prompt_path(config: &AppConfig, prompt_id: &str) -> Result<PathBuf> {
 }
 
 fn validate_update(update: &AdminConfigUpdate) -> Result<()> {
-    if update.app.history_summary_days == 0 {
-        anyhow::bail!("摘要显示天数必须大于 0");
+    if !(1..=MAX_HISTORY_SUMMARY_DAYS).contains(&update.app.history_summary_days) {
+        anyhow::bail!(
+            "摘要显示天数必须在 1 到 {} 天之间",
+            MAX_HISTORY_SUMMARY_DAYS
+        );
     }
-    if update.app.group_max_history_messages == 0 || update.app.direct_max_history_messages == 0 {
-        anyhow::bail!("群聊和私聊历史消息数必须大于 0");
+    if !(1..=MAX_HISTORY_MESSAGES).contains(&update.app.group_max_history_messages)
+        || !(1..=MAX_HISTORY_MESSAGES).contains(&update.app.direct_max_history_messages)
+    {
+        anyhow::bail!(
+            "群聊和私聊历史消息数必须在 1 到 {} 之间",
+            MAX_HISTORY_MESSAGES
+        );
     }
-    if update.app.startup_history_fetch_count > 999 {
-        anyhow::bail!("每群启动历史消息数不能超过 999");
+    if update.app.startup_history_fetch_count > MAX_HISTORY_MESSAGES {
+        anyhow::bail!("每群启动历史消息数不能超过 {}", MAX_HISTORY_MESSAGES);
+    }
+    if update.app.vision_image_message_window > MAX_HISTORY_MESSAGES as usize {
+        anyhow::bail!("图片保留轮次不能超过 {}", MAX_HISTORY_MESSAGES);
     }
     if !update.app.reply_delay_random_max_secs.is_finite()
         || update.app.reply_delay_random_max_secs < 0.0
@@ -424,12 +437,9 @@ fn apply_providers(document: &mut DocumentMut, providers: &[AdminProviderConfig]
                 .key
                 .as_deref()
                 .filter(|key| !key.is_empty())
-                .or_else(|| current.get(provider.name.trim()).map(String::as_str))
                 .or_else(|| {
-                    provider
-                        .original_name
-                        .as_deref()
-                        .and_then(|name| current.get(name).map(String::as_str))
+                    let original_name = provider.original_name.as_deref().unwrap_or(&provider.name);
+                    current.get(original_name.trim()).map(String::as_str)
                 })
                 .unwrap_or_default(),
         );

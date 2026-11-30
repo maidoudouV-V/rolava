@@ -224,7 +224,7 @@ impl QQChatContextManager {
         Ok(changed != 0)
     }
 
-    /// 管理后台使用稳定内部 ID 修改标题、内容和期限，并重置到期展示状态。
+    /// 管理后台使用稳定内部 ID 修改标题、内容及可选的期限。
     pub fn update_group_memory_by_id(
         &self,
         source: &str,
@@ -233,12 +233,13 @@ impl QQChatContextManager {
         memory_id: i64,
         title: &str,
         content: &str,
-        expires_at: i64,
+        expires_at: Option<i64>,
     ) -> Result<bool> {
         let changed = self.conn_pool.get()?.execute(
             "UPDATE group_memories
-             SET title = ?5, content = ?6, expires_at = ?7,
-                 expired_seen_at = NULL, updated_at = ?8
+             SET title = ?5, content = ?6, expires_at = COALESCE(?7, expires_at),
+                 expired_seen_at = CASE WHEN ?7 IS NULL THEN expired_seen_at ELSE NULL END,
+                 updated_at = ?8
              WHERE source = ?1 AND bot_id = ?2
                AND source_conversation_id = ?3 AND id = ?4",
             params![

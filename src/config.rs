@@ -14,6 +14,8 @@ const DEFAULT_AI_REQUEST_RETRY_COUNT: u32 = 1;
 const DEFAULT_AI_REQUEST_TIMEOUT_SECONDS: u64 = 0;
 const DEFAULT_VISION_IMAGE_MESSAGE_WINDOW: usize = 10;
 const DEFAULT_STARTUP_HISTORY_FETCH_COUNT: u32 = 99;
+pub(crate) const MAX_HISTORY_MESSAGES: u32 = 999;
+pub(crate) const MAX_HISTORY_SUMMARY_DAYS: u16 = 30;
 
 #[derive(Deserialize, Debug)]
 struct TomlConfig {
@@ -223,7 +225,7 @@ pub fn render_prompt_sections(template: &str, conditions: &[(&str, bool)]) -> Re
 }
 
 pub fn default_history_summary_days() -> u16 {
-    30
+    MAX_HISTORY_SUMMARY_DAYS
 }
 
 fn default_ai_request_retry_count() -> u32 {
@@ -375,9 +377,15 @@ impl AppConfig {
         if app.group_max_history_messages == 0 || app.direct_max_history_messages == 0 {
             anyhow::bail!("群聊和私聊历史消息数必须大于 0");
         }
-        if app.startup_history_fetch_count > 999 {
-            anyhow::bail!("每群启动历史消息数不能超过 999");
+        if app.startup_history_fetch_count > MAX_HISTORY_MESSAGES {
+            anyhow::bail!("每群启动历史消息数不能超过 {}", MAX_HISTORY_MESSAGES);
         }
+        app.group_max_history_messages = app.group_max_history_messages.min(MAX_HISTORY_MESSAGES);
+        app.direct_max_history_messages = app.direct_max_history_messages.min(MAX_HISTORY_MESSAGES);
+        app.vision_image_message_window = app
+            .vision_image_message_window
+            .min(MAX_HISTORY_MESSAGES as usize);
+        app.history_summary_days = app.history_summary_days.clamp(1, MAX_HISTORY_SUMMARY_DAYS);
         validate_skill_environment_groups(&skill_environment_groups)?;
         let skill_environment = skill_environment_groups
             .values()

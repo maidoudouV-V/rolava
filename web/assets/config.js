@@ -3,6 +3,7 @@ import { escapeHtml, lines, refreshIcons, toast } from "./ui.js";
 
 const JSON_NUMBER = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const MODEL_PRICE_FORMAT = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 8 });
+const MODEL_ASSIGNMENTS = [["chat-model", "chat_model_name"], ["filter-model", "filter_model_name", true], ["web-model", "web_search_model_name", true], ["visual-model", "visual_model_name", true]];
 
 function formatModelPrice(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -16,7 +17,7 @@ export function parseExtraFields(text) {
   if (!fields || Array.isArray(fields) || typeof fields !== "object") throw new Error("请求附加字段必须是 JSON 对象");
   return Object.entries(fields).map(([key, value]) => {
     if (typeof value !== "string" && typeof value !== "number") throw new Error(`附加字段 ${key} 的值只能是字符串或数字`);
-    return { key, value: String(value) };
+    return { key, value: String(value), type: typeof value };
   });
 }
 
@@ -27,7 +28,8 @@ export function serializeExtraFields(entries, modelName = "模型") {
     if (!key) throw new Error(`${modelName} 的附加字段名不能为空`);
     if (Object.hasOwn(fields, key)) throw new Error(`${modelName} 的附加字段名重复：${key}`);
     const value = entry.value.trim();
-    if (JSON_NUMBER.test(value)) {
+    if (entry.type === "number") {
+      if (!JSON_NUMBER.test(value)) throw new Error(`${modelName} 的附加字段 ${key} 必须是数字`);
       const number = Number(value);
       if (!Number.isFinite(number) || (Number.isInteger(number) && !Number.isSafeInteger(number))) throw new Error(`${modelName} 的附加字段 ${key} 数字超出精确范围`);
       fields[key] = number;
@@ -149,7 +151,7 @@ export class ConfigController {
 
   renderAssignments() {
     const options = this.data.models.map(model => `<option value="${escapeHtml(model.name)}">${escapeHtml(model.name)}</option>`).join("");
-    for (const [id, key, optional] of [["chat-model","chat_model_name"],["filter-model","filter_model_name",true],["web-model","web_search_model_name",true],["visual-model","visual_model_name",true]]) {
+    for (const [id, key, optional] of MODEL_ASSIGNMENTS) {
       const element = document.getElementById(id);
       element.innerHTML = `${optional ? '<option value="">关闭</option>' : ""}${options}`;
       element.value = this.data.app[key];
@@ -157,6 +159,9 @@ export class ConfigController {
   }
 
   syncRows() {
+    for (const [id, key] of MODEL_ASSIGNMENTS) {
+      this.data.app[key] = document.getElementById(id).value;
+    }
     document.querySelectorAll("#provider-rows tr").forEach((row, index) => {
       for (const input of row.querySelectorAll("[data-field]")) {
         this.data.providers[index][input.dataset.field] = input.value;
@@ -171,7 +176,7 @@ export class ConfigController {
 
   addProvider() {
     this.syncRows();
-    this.data.providers.push({ name: `Provider${this.data.providers.length + 1}`, original_name: null, type: "openai_compatible", base_url: "https://", key_configured: false, key: null });
+    this.data.providers.push({ name: `Provider${this.data.providers.length + 1}`, original_name: "", type: "openai_compatible", base_url: "https://", key_configured: false, key: null });
     this.renderProviders(); this.renderModels(); this.onDirty();
   }
 
@@ -184,7 +189,14 @@ export class ConfigController {
 
   handleProviderAction(event) {
     const button = event.target.closest("[data-remove-provider]"); if (!button) return;
-    this.syncRows(); this.data.providers.splice(Number(button.dataset.removeProvider), 1); this.renderProviders(); this.renderModels(); this.onDirty();
+    this.syncRows();
+    const index = Number(button.dataset.removeProvider);
+    const provider = this.data.providers[index];
+    if (this.data.models.some(model => model.provider === provider.name)) {
+      return toast("请先为关联模型更换供应商或删除模型", true);
+    }
+    this.data.providers.splice(index, 1);
+    this.renderProviders(); this.renderModels(); this.onDirty();
   }
 
   async handleModelAction(event) {
@@ -219,12 +231,14 @@ export class ConfigController {
     return [...document.querySelectorAll("#extra-field-rows [data-extra-entry]")].map(entry => ({
       key: entry.querySelector("[data-extra-key]").value,
       value: entry.querySelector("[data-extra-value]").value,
+      type: entry.querySelector("[data-extra-type]").value,
     }));
   }
 
   renderExtraFieldDialog(entries) {
     document.getElementById("extra-field-rows").innerHTML = entries.map((entry, index) => `<div class="extra-field-row" data-extra-entry>
       <input data-extra-key aria-label="字段名" value="${escapeHtml(entry.key)}" placeholder="字段名">
+      <select data-extra-type aria-label="类型"><option value="string" ${entry.type === "string" ? "selected" : ""}>字符串</option><option value="number" ${entry.type === "number" ? "selected" : ""}>数字</option></select>
       <input data-extra-value aria-label="值" value="${escapeHtml(entry.value)}" placeholder="值">
       <button type="button" data-remove-extra="${index}" title="删除字段"><i data-lucide="x"></i></button>
     </div>`).join("");
@@ -237,7 +251,7 @@ export class ConfigController {
     const add = event.target.closest("[data-add-extra]");
     if (add) {
       const entries = this.readExtraFieldDialog();
-      entries.push({ key: "", value: "" });
+      entries.push({ key: "", value: "", type: "string" });
       this.renderExtraFieldDialog(entries);
       document.querySelector("#extra-field-rows [data-extra-entry]:last-child [data-extra-key]").focus();
       return;
@@ -274,7 +288,10 @@ export class ConfigController {
     const provider = this.data.providers.find(item => item.name === model.provider);
     if (!provider) return toast("请先为模型选择 Provider", true);
     this.catalogModelIndex = index;
+    const request = Symbol();
+    this.catalogRequest = request;
     this.catalog = [];
+    this.visibleCatalog = [];
     document.getElementById("model-picker-query").value = "";
     document.getElementById("model-picker-status").textContent = `正在从 ${provider.name} 获取模型列表`;
     document.getElementById("model-picker-results").innerHTML = '<div class="empty"><span class="spinner small-spinner"></span><span>正在读取模型</span></div>';
@@ -283,10 +300,12 @@ export class ConfigController {
     refreshIcons();
     try {
       const response = await api.post("/providers/models", { provider });
+      if (this.catalogRequest !== request || !dialog.open) return;
       this.catalog = response.items || [];
       this.renderModelCatalog();
       document.getElementById("model-picker-query").focus();
     } catch (error) {
+      if (this.catalogRequest !== request || !dialog.open) return;
       document.getElementById("model-picker-status").textContent = "模型目录读取失败";
       document.getElementById("model-picker-results").innerHTML = `<div class="empty"><i data-lucide="circle-alert"></i><strong>无法获取模型列表</strong><span>${escapeHtml(error.message)}</span></div>`;
       refreshIcons();
@@ -317,7 +336,7 @@ export class ConfigController {
     model.model = item.id;
     model.name = this.uniqueModelName(item.name || item.id, this.catalogModelIndex);
     if (item.vision !== null && item.vision !== undefined) model.vision = item.vision ? "enable" : "disable";
-    for (const key of ["chat_model_name", "filter_model_name", "web_search_model_name", "visual_model_name"]) {
+    for (const [, key] of MODEL_ASSIGNMENTS) {
       if (this.data.app[key] === oldName) this.data.app[key] = model.name;
     }
     document.getElementById("model-picker").close();
@@ -347,7 +366,7 @@ export class ConfigController {
     } else if (type === "model" && input.dataset.field === "name") {
       const oldName = this.data.models[index].name; const newName = input.value;
       this.syncRows();
-      for (const key of ["chat_model_name", "filter_model_name", "web_search_model_name", "visual_model_name"]) {
+      for (const [, key] of MODEL_ASSIGNMENTS) {
         if (this.data.app[key] === oldName) this.data.app[key] = newName;
       }
       this.renderAssignments();
@@ -359,14 +378,14 @@ export class ConfigController {
   }
 
   buildUpdate() {
+    for (const id of ["group-max-history", "direct-max-history", "history-summary-days", "startup-history-fetch-count", "image-window"]) {
+      const input = document.getElementById(id);
+      if (!input.checkValidity()) throw new Error(`${input.closest("label").firstChild.textContent.trim()}：${input.validationMessage}`);
+    }
     this.syncRows();
     this.data.models.forEach((model, index) => { model.extra_body = serializeExtraFields(this.extraFieldDrafts[index], model.name); });
     const app = this.data.app;
     Object.assign(app, {
-      chat_model_name: document.getElementById("chat-model").value,
-      filter_model_name: document.getElementById("filter-model").value,
-      web_search_model_name: document.getElementById("web-model").value,
-      visual_model_name: document.getElementById("visual-model").value,
       group_max_history_messages: Number(document.getElementById("group-max-history").value),
       direct_max_history_messages: Number(document.getElementById("direct-max-history").value),
       history_summary_enabled: document.getElementById("history-summary-enabled").checked,

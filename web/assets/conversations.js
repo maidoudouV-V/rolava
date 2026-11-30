@@ -40,18 +40,39 @@ export class ConversationsController {
   }
 
   async load(reset = true) {
-    if (reset) { this.cursor = null; this.items = []; }
+    if (!reset && (this.listRequest || !this.cursor)) return;
+    const request = Symbol();
+    this.listRequest = request;
     const query = new URLSearchParams({ kind: this.kind, limit: "30" });
-    if (this.cursor) query.set("cursor", this.cursor);
-    const response = await api.get(`/conversations?${query}`);
-    this.items.push(...response.items);
-    this.cursor = response.next_cursor;
-    for (const [kind, count] of Object.entries(response.counts)) {
-      const element = document.querySelector(`#conversation-filters [data-kind="${kind}"] span`);
-      if (element) element.textContent = count;
+    if (!reset) query.set("cursor", this.cursor);
+    const more = document.getElementById("load-conversations");
+    more.disabled = true;
+    try {
+      const response = await api.get(`/conversations?${query}`);
+      if (this.listRequest !== request) return;
+      this.items = reset ? response.items : [...this.items, ...response.items];
+      this.cursor = response.next_cursor;
+      for (const [kind, count] of Object.entries(response.counts)) {
+        const element = document.querySelector(`#conversation-filters [data-kind="${kind}"] span`);
+        if (element) element.textContent = count;
+      }
+      this.renderList();
+      more.hidden = !this.cursor;
+    } catch (error) {
+      if (this.listRequest !== request) return;
+      if (reset) {
+        this.items = [];
+        this.cursor = null;
+        this.renderList();
+        more.hidden = true;
+      }
+      toast(error.message, true);
+    } finally {
+      if (this.listRequest === request) {
+        this.listRequest = null;
+        more.disabled = false;
+      }
     }
-    this.renderList();
-    document.getElementById("load-conversations").hidden = !this.cursor;
   }
 
   renderList() {
@@ -89,22 +110,29 @@ export class ConversationsController {
   }
 
   async select(id) {
+    const request = Symbol();
+    this.detailRequest = request;
     this.selectedId = id; this.renderList();
     this.detailData = null;
     const detail = document.getElementById("conversation-detail");
     detail.innerHTML = '<div class="empty detail-empty"><span class="spinner"></span>正在读取会话</div>';
     try {
+      const conversationRequest = api.get(`/conversations/${id}`);
+      const optional = (path, key = "items") => api.get(`/conversations/${id}/${path}`)
+        .catch(error => ({ [key]: [], error: error.message }));
       const [conversation, messages, users, groups, tasks] = await Promise.all([
-        api.get(`/conversations/${id}`),
+        conversationRequest,
         api.get(`/conversations/${id}/messages`),
-        api.get(`/conversations/${id}/user-memories`).catch(error => ({ users: [], error: error.message })),
-        api.get(`/conversations/${id}/group-memories`),
-        api.get(`/conversations/${id}/scheduled-tasks`),
+        optional("user-memories", "users"),
+        conversationRequest.then(conversation => conversation.kind === "group" ? optional("group-memories") : { items: [] }),
+        optional("scheduled-tasks"),
       ]);
-      if (this.selectedId !== id) return;
+      if (this.detailRequest !== request) return;
       this.detailData = { conversation, messages, users, groups, tasks };
       this.renderDetail();
-    } catch (error) { detail.innerHTML = `<div class="empty detail-empty"><strong>会话读取失败</strong><span>${escapeHtml(error.message)}</span></div>`; }
+    } catch (error) {
+      if (this.detailRequest === request) detail.innerHTML = `<div class="empty detail-empty"><strong>会话读取失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+    }
   }
 
   renderDetail() {
@@ -112,11 +140,11 @@ export class ConversationsController {
     const title = conversation.title || conversation.source_id;
     document.getElementById("conversation-detail").innerHTML = `
       <header class="detail-header"><div class="detail-identity"><span class="avatar ${conversation.kind === "direct" ? "direct" : ""}">${escapeHtml(initial(title))}</span><div><h2>${escapeHtml(title)}</h2><p>${conversation.kind === "group" ? `群聊${conversation.member_count != null ? ` · ${conversation.member_count} 位成员` : ""}` : "私聊"} · QQ ${escapeHtml(conversation.source_id)}</p></div></div></header>
-      <nav class="detail-tabs"><button class="active" data-tab="messages">聊天记录</button><button data-tab="users">用户记忆</button><button data-tab="groups">群记忆</button><button data-tab="tasks">定时任务</button></nav>
+      <nav class="detail-tabs"><button class="active" data-tab="messages">聊天记录</button><button data-tab="users">用户记忆</button>${conversation.kind === "group" ? '<button data-tab="groups">群记忆</button>' : ""}<button data-tab="tasks">定时任务</button></nav>
       <div class="detail-body">
         <section class="tab-panel active" data-panel="messages">${this.messagesHtml()}</section>
         <section class="tab-panel" data-panel="users">${this.userMemoriesHtml()}</section>
-        <section class="tab-panel" data-panel="groups">${this.groupMemoriesHtml()}</section>
+        ${conversation.kind === "group" ? `<section class="tab-panel" data-panel="groups">${this.groupMemoriesHtml()}</section>` : ""}
         <section class="tab-panel" data-panel="tasks">${this.tasksHtml()}</section>
       </div>`;
     this.bindDetailTabs();
@@ -192,12 +220,14 @@ export class ConversationsController {
   }
 
   groupMemoriesHtml() {
-    const items = this.detailData.groups.items;
+    const { error, items } = this.detailData.groups;
+    if (error) return `<div class="empty"><strong>群记忆读取失败</strong><span>${escapeHtml(error)}</span></div>`;
     return `<div class="panel-toolbar"><h3>当前会话群记忆</h3><button class="button small" data-add-group><i data-lucide="plus"></i>添加</button></div><div class="memory-stack">${items.length ? items.map(memory => this.entityHtml(memory.content, memory.title, "group", { id: memory.id, retention: memory.remaining_days || 1, meta: `最后更新：${memory.updated_date} · ` + (memory.permanent ? "长期（永不过期）" : memory.expiring ? "即将遗忘" : `剩余 ${memory.remaining_days} 天`) })).join("") : '<div class="empty">当前没有群记忆</div>'}</div>`;
   }
 
   tasksHtml() {
-    const items = this.detailData.tasks.items;
+    const { error, items } = this.detailData.tasks;
+    if (error) return `<div class="empty"><strong>定时任务读取失败</strong><span>${escapeHtml(error)}</span></div>`;
     return `<div class="panel-toolbar"><h3>运行中的定时任务</h3><button class="button small" data-add-task><i data-lucide="plus"></i>添加</button></div><div class="task-stack">${items.length ? items.map(task => this.entityHtml(task.instruction, task.title, "task", { id: task.id, schedule: task.schedule, meta: `${task.schedule} · 下次 ${formatTime(task.next_run_at, true)}` })).join("") : '<div class="empty">当前没有定时任务</div>'}</div>`;
   }
 
@@ -234,6 +264,7 @@ export class ConversationsController {
   }
 
   async editUserMemory(user = null) {
+    const conversationId = this.selectedId;
     const members = this.detailData.users.users;
     if (!members.length) return toast("当前没有可选择的会话成员", true);
     const users = user ? [user] : members.filter(item => !item.memory);
@@ -245,27 +276,32 @@ export class ConversationsController {
     ]});
     if (!values) return;
     try {
-      await api.put(`/conversations/${this.selectedId}/users/${encodeURIComponent(values.user_id)}/memory`, { content: values.content });
-      toast("用户记忆已保存"); await this.select(this.selectedId);
+      await api.put(`/conversations/${conversationId}/users/${encodeURIComponent(values.user_id)}/memory`, { content: values.content });
+      toast("用户记忆已保存");
+      if (this.selectedId === conversationId) await this.select(conversationId);
     } catch (error) { toast(error.message, true); }
   }
 
   async editGroupMemory(memory = null) {
+    const conversationId = this.selectedId;
     const values = await openDialog({ title: memory ? "修改群记忆" : "添加群记忆", eyebrow: "GROUP MEMORY", fields: [
       { name: "title", label: "标题", value: memory?.title || "" },
       { name: "content", label: "内容", type: "textarea", value: memory?.content || "", rows: 6 },
-      { name: "retention_days", label: "保留天数（0 为永不过期）", type: "number", value: memory?.permanent ? 0 : (memory?.remaining_days || 30), min: 0, max: 365 },
+      { name: "retention_days", label: memory ? "新的保留天数（留空保持期限，0 为永不过期）" : "保留天数（0 为永不过期）", type: "number", value: memory ? "" : 30, required: !memory, min: 0, max: 365 },
     ]});
     if (!values) return;
-    values.retention_days = Number(values.retention_days);
+    if (values.retention_days === "") delete values.retention_days;
+    else values.retention_days = Number(values.retention_days);
     try {
-      if (memory) await api.put(`/conversations/${this.selectedId}/group-memories/${memory.id}`, values);
-      else await api.post(`/conversations/${this.selectedId}/group-memories`, values);
-      toast("群记忆已保存"); await this.select(this.selectedId);
+      if (memory) await api.put(`/conversations/${conversationId}/group-memories/${memory.id}`, values);
+      else await api.post(`/conversations/${conversationId}/group-memories`, values);
+      toast("群记忆已保存");
+      if (this.selectedId === conversationId) await this.select(conversationId);
     } catch (error) { toast(error.message, true); }
   }
 
   async editTask(task = null) {
+    const conversationId = this.selectedId;
     const values = await openDialog({ title: task ? "修改定时任务" : "添加定时任务", eyebrow: "SCHEDULED TASK", fields: [
       { name: "title", label: "标题", value: task?.title || "" },
       { name: "schedule", label: "时间表达式", value: task?.schedule || "at:" },
@@ -273,19 +309,22 @@ export class ConversationsController {
     ]});
     if (!values) return;
     try {
-      if (task) await api.put(`/conversations/${this.selectedId}/scheduled-tasks/${encodeURIComponent(task.id)}`, values);
-      else await api.post(`/conversations/${this.selectedId}/scheduled-tasks`, values);
-      toast("定时任务已保存"); await this.select(this.selectedId);
+      if (task) await api.put(`/conversations/${conversationId}/scheduled-tasks/${encodeURIComponent(task.id)}`, values);
+      else await api.post(`/conversations/${conversationId}/scheduled-tasks`, values);
+      toast("定时任务已保存");
+      if (this.selectedId === conversationId) await this.select(conversationId);
     } catch (error) { toast(error.message, true); }
   }
 
   async deleteEntity(type, id, userId) {
+    const conversationId = this.selectedId;
     if (!window.confirm(type === "user" ? "确认清空该用户的全部个人记忆？此操作无法撤销。" : "确认删除这条内容？此操作无法撤销。")) return;
     try {
-      if (type === "user") await api.delete(`/conversations/${this.selectedId}/users/${encodeURIComponent(userId)}/memory`);
-      if (type === "group") await api.delete(`/conversations/${this.selectedId}/group-memories/${id}`);
-      if (type === "task") await api.delete(`/conversations/${this.selectedId}/scheduled-tasks/${encodeURIComponent(id)}`);
-      toast("已删除"); await this.select(this.selectedId);
+      if (type === "user") await api.delete(`/conversations/${conversationId}/users/${encodeURIComponent(userId)}/memory`);
+      if (type === "group") await api.delete(`/conversations/${conversationId}/group-memories/${id}`);
+      if (type === "task") await api.delete(`/conversations/${conversationId}/scheduled-tasks/${encodeURIComponent(id)}`);
+      toast("已删除");
+      if (this.selectedId === conversationId) await this.select(conversationId);
     } catch (error) { toast(error.message, true); }
   }
 }

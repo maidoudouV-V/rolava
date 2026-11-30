@@ -348,7 +348,7 @@ async fn group_memories(
 struct GroupMemoryWrite {
     title: String,
     content: String,
-    retention_days: u16,
+    retention_days: Option<u16>,
 }
 
 async fn create_group_memory(
@@ -356,16 +356,16 @@ async fn create_group_memory(
     Path(conversation_id): Path<i64>,
     Json(request): Json<GroupMemoryWrite>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let conversation = get_conversation(&state, conversation_id)?;
+    let conversation = get_group_conversation(&state, conversation_id)?;
+    let retention_days = request
+        .retention_days
+        .ok_or_else(|| ApiError::bad_request("新建群记忆时必须填写保留天数"))?;
     let session = GroupMemorySession::new(
         message_target(&state, &conversation)?,
         state.db_manager.clone(),
     );
-    let result = session.set_memory(
-        &request.title,
-        Some(&request.content),
-        Some(request.retention_days),
-    )?;
+    let result =
+        session.set_memory(&request.title, Some(&request.content), Some(retention_days))?;
     Ok((StatusCode::CREATED, Json(json!({ "message": result }))))
 }
 
@@ -376,17 +376,22 @@ async fn update_group_memory(
 ) -> Result<Json<Value>, ApiError> {
     GroupMemorySession::validate_title(request.title.trim())?;
     GroupMemorySession::validate_content(request.content.trim())?;
-    if request.retention_days > MAX_RETENTION_DAYS {
+    if request
+        .retention_days
+        .is_some_and(|days| days > MAX_RETENTION_DAYS)
+    {
         return Err(ApiError::bad_request(
             "群记忆时间必须在 0 到 365 天之间，0 表示永不过期",
         ));
     }
-    let conversation = get_conversation(&state, conversation_id)?;
-    let expires_at = if request.retention_days == 0 {
-        0
-    } else {
-        Utc::now().timestamp() + i64::from(request.retention_days) * SECONDS_PER_DAY
-    };
+    let conversation = get_group_conversation(&state, conversation_id)?;
+    let expires_at = request.retention_days.map(|days| {
+        if days == 0 {
+            0
+        } else {
+            Utc::now().timestamp() + i64::from(days) * SECONDS_PER_DAY
+        }
+    });
     let updated = state.db_manager.update_group_memory_by_id(
         &conversation.source,
         &require_bot_id(&state)?,
@@ -502,6 +507,17 @@ fn get_conversation(
         .db_manager
         .get_conversation_by_id(conversation_id)?
         .ok_or_else(|| ApiError::not_found("会话不存在"))
+}
+
+fn get_group_conversation(
+    state: &AdminState,
+    conversation_id: i64,
+) -> Result<ConversationRecord, ApiError> {
+    let conversation = get_conversation(state, conversation_id)?;
+    if conversation.kind != "group" {
+        return Err(ApiError::bad_request("群记忆只能在群聊中维护"));
+    }
+    Ok(conversation)
 }
 
 fn require_bot_id(state: &AdminState) -> Result<String, ApiError> {

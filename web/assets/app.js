@@ -17,7 +17,7 @@ let initialized = false;
 let dirty = false;
 let startedAt = null;
 let recentNeedsGroupNames = false;
-let refreshingGroupNames = false;
+let refreshingDashboard = false;
 
 const companionMessages = [
   "正在关注每一段对话",
@@ -39,6 +39,7 @@ const companionMessages = [
   "正在思考晚饭吃什么",
   "正在补充赛博能量⚡",
 ];
+const companionMessage = companionMessages[Math.floor(Math.random() * companionMessages.length)];
 
 const conversations = new ConversationsController();
 const statistics = new StatisticsController();
@@ -86,7 +87,7 @@ async function enterApp() {
   const results = await Promise.allSettled([loadStatus(), loadRecent(), conversations.load(), config.load(), prompts.load(), skills.load()]);
   for (const result of results) if (result.status === "rejected") toast(result.reason.message, true);
   refreshIcons();
-  window.setInterval(refreshGroupNames, 10000);
+  window.setInterval(refreshDashboard, 10000);
 }
 
 function showPage(page) {
@@ -145,7 +146,7 @@ async function loadStatus() {
   document.getElementById("sidebar-bot").textContent = online ? `${botName} 正在运行` : "OneBot 状态异常";
   document.getElementById("sidebar-bot-id").textContent = status.bot_id ? `QQ ${status.bot_id}` : "等待 OneBot 事件";
   document.getElementById("hero-status").textContent = online
-    ? `${botName} ${companionMessages[Math.floor(Math.random() * companionMessages.length)]}`
+    ? `${botName} ${companionMessage}`
     : `${botName} 暂时离线，等待重新连接`;
   document.getElementById("hero-detail").textContent = `已运行 ${formatDuration(status.uptime_seconds)}${status.last_event_at ? ` · 最近事件 ${formatTime(status.last_event_at, true)}` : ""}`;
   document.getElementById("metric-conversations").textContent = status.conversations;
@@ -162,19 +163,19 @@ async function loadRecent() {
   container.innerHTML = response.items.length ? response.items.map(item => `<button class="recent-item" data-open-conversation="${item.id}"><span class="avatar ${item.kind === "direct" ? "direct" : ""}">${escapeHtml(initial(item.title))}</span><span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.latest_sender_name ? `${item.latest_sender_name}：${item.latest_content || ""}` : item.latest_content || "暂无消息")}</small></span><time>${formatTime(item.latest_message_at)}</time></button>`).join("") : '<div class="empty">当前没有会话</div>';
 }
 
-async function refreshGroupNames() {
-  if (refreshingGroupNames || !api.token || document.hidden) return;
-  refreshingGroupNames = true;
+async function refreshDashboard() {
+  if (refreshingDashboard || !api.token || document.hidden || !document.getElementById("restart-screen").hidden) return;
+  refreshingDashboard = true;
   try {
+    const requests = [loadStatus()];
     if (document.querySelector("#page-conversations.active")) {
-      await conversations.refreshMissingGroupNames();
+      requests.push(conversations.refreshMissingGroupNames());
     } else if (recentNeedsGroupNames && document.querySelector("#page-overview.active")) {
-      await loadRecent();
+      requests.push(loadRecent());
     }
-  } catch (_) {
-    // 下一轮轮询会恢复刷新。
+    await Promise.allSettled(requests);
   } finally {
-    refreshingGroupNames = false;
+    refreshingDashboard = false;
   }
 }
 
@@ -186,6 +187,7 @@ function formatDuration(seconds) {
 }
 
 async function restart() {
+  const previousStartedAt = startedAt;
   dirty = false;
   document.getElementById("restart-screen").hidden = false;
   document.getElementById("restart-message").textContent = "配置已保存，正在等待服务重新上线。";
@@ -193,7 +195,7 @@ async function restart() {
   for (let attempt = 0; attempt < 60; attempt += 1) {
     try {
       const status = await api.get("/status");
-      if (status.started_at !== startedAt) { location.reload(); return; }
+      if (status.started_at !== previousStartedAt) { location.reload(); return; }
     } catch (_) { /* worker 正在释放端口 */ }
     await new Promise(resolve => setTimeout(resolve, 800));
   }

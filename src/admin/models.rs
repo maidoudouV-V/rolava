@@ -165,7 +165,7 @@ fn resolve_provider_key(state: &AdminState, provider: &AdminProviderConfig) -> S
             app_config
                 .providers
                 .iter()
-                .find(|saved| saved.name == original_name)
+                .find(|saved| saved.name == original_name.trim())
                 .map(|saved| saved.key.clone())
         })
         .unwrap_or_default()

@@ -13,6 +13,7 @@ export class SkillsController {
     this.enabledDirty = false;
     this.environmentDirty = false;
     this.fileDirty = false;
+    this.savingFile = false;
     this.loginPollTimer = null;
     this.loginGeneration = 0;
 
@@ -38,12 +39,14 @@ export class SkillsController {
   }
 
   async refresh(confirmDiscard) {
+    if (this.savingFile) return;
     if (confirmDiscard && (this.enabledDirty || this.environmentDirty || this.fileDirty)
       && !window.confirm("刷新会放弃当前未保存的修改，确定继续吗？")) return;
     const button = document.getElementById("refresh-skills");
     button.disabled = true;
     try {
       const response = await api.get("/skills");
+      if (this.savingFile) return;
       this.items = response.items || [];
       this.environmentItems = (response.environment || []).map(item => ({
         skill: item.skill,
@@ -54,6 +57,8 @@ export class SkillsController {
       }));
       this.currentSkill = null;
       this.currentFile = null;
+      this.skillRequest = null;
+      this.fileRequest = null;
       this.originalContent = "";
       this.enabledDirty = false;
       this.environmentDirty = false;
@@ -201,10 +206,13 @@ export class SkillsController {
   }
 
   async selectSkill(name) {
-    if (name === this.currentSkill) return;
+    if (this.savingFile || name === this.currentSkill) return;
     if (this.fileDirty && !window.confirm("当前文件尚未保存，确定切换 Skill 吗？")) return;
     const item = this.items.find(skill => skill.name === name);
     if (!item) return;
+    const request = Symbol();
+    this.skillRequest = request;
+    this.fileRequest = null;
     this.currentSkill = name;
     this.currentFile = null;
     this.fileDirty = false;
@@ -229,10 +237,12 @@ export class SkillsController {
     });
     try {
       const response = await api.get(`/skills/${encodeURIComponent(name)}/files`);
+      if (this.skillRequest !== request) return;
       this.renderFiles(response.items || []);
       const entry = (response.items || []).find(file => file.path === "SKILL.md");
       if (entry) await this.selectFile(entry.path);
     } catch (error) {
+      if (this.skillRequest !== request) return;
       document.getElementById("skill-file-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     }
   }
@@ -250,37 +260,49 @@ export class SkillsController {
   }
 
   async selectFile(path) {
-    if (path === this.currentFile) return;
+    if (this.savingFile) return;
+    if (path === this.currentFile) { this.fileRequest = null; return; }
     if (this.fileDirty && !window.confirm("当前文件尚未保存，确定切换文件吗？")) return;
+    const request = Symbol();
+    this.fileRequest = request;
+    const editor = document.getElementById("skill-file-content");
+    const previousContent = editor.value;
     try {
       const response = await api.get(`/skills/${encodeURIComponent(this.currentSkill)}/file?path=${encodeURIComponent(path)}`);
+      if (this.fileRequest !== request || editor.value !== previousContent) return;
       this.currentFile = response.path;
       this.originalContent = response.content;
       this.fileDirty = false;
-      const editor = document.getElementById("skill-file-content");
       editor.value = response.content;
       editor.disabled = false;
       document.getElementById("skill-file-name").textContent = response.path;
       document.getElementById("save-skill-file").disabled = true;
       document.querySelectorAll("[data-skill-file]").forEach(button => button.classList.toggle("active", button.dataset.skillFile === response.path));
     } catch (error) {
-      toast(error.message, true);
+      if (this.fileRequest === request) toast(error.message, true);
     }
   }
 
   async saveFile() {
-    if (!this.currentSkill || !this.currentFile) return;
+    if (this.savingFile || !this.currentSkill || !this.currentFile) return;
     const button = document.getElementById("save-skill-file");
     const editor = document.getElementById("skill-file-content");
+    const content = editor.value;
+    this.savingFile = true;
+    this.fileRequest = null;
+    editor.disabled = true;
     button.disabled = true;
     try {
-      await api.put(`/skills/${encodeURIComponent(this.currentSkill)}/file?path=${encodeURIComponent(this.currentFile)}`, { content: editor.value });
-      this.originalContent = editor.value;
-      this.fileDirty = false;
+      await api.put(`/skills/${encodeURIComponent(this.currentSkill)}/file?path=${encodeURIComponent(this.currentFile)}`, { content });
+      this.originalContent = content;
+      this.fileDirty = editor.value !== content;
       toast(this.currentFile === "SKILL.md" ? "入口文件已保存，刷新列表可更新元数据" : "Skill 文件已保存");
     } catch (error) {
-      button.disabled = false;
       toast(error.message, true);
+    } finally {
+      this.savingFile = false;
+      editor.disabled = false;
+      button.disabled = !this.fileDirty;
     }
   }
 
@@ -327,7 +349,9 @@ export class SkillsController {
         : "请使用哔哩哔哩客户端扫码";
       this.loginPollTimer = setTimeout(() => this.pollBilibiliLogin(generation), 1800);
     } catch (error) {
-      status.textContent = error.message;
+      if (generation !== this.loginGeneration || !dialog.open) return;
+      status.textContent = api.token ? "连接中断，正在重试" : error.message;
+      if (api.token) this.loginPollTimer = setTimeout(() => this.pollBilibiliLogin(generation), 1800);
     }
   }
 

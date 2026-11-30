@@ -43,6 +43,7 @@ export class LogsController {
       const query = new URLSearchParams({ limit: "200" });
       if (this.afterId != null) query.set("after_id", String(this.afterId));
       let response = await api.get(`/logs?${query}`);
+      if (this.paused) return;
       if ((this.instanceId != null && response.instance_id !== this.instanceId)
         || (this.afterId != null && response.latest_id < this.afterId)) {
         this.entries = [];
@@ -50,6 +51,7 @@ export class LogsController {
         this.instanceId = null;
         this.render();
         response = await api.get("/logs?limit=200");
+        if (this.paused) return;
       }
       this.instanceId = response.instance_id;
       if (response.items.length) {
@@ -63,7 +65,7 @@ export class LogsController {
       }
       this.setStatus(response.truncated ? "部分旧日志已被覆盖" : "实时更新", response.truncated ? "warning" : "live");
     } catch (_) {
-      this.setStatus("连接中断，等待恢复", "warning");
+      if (!this.paused) this.setStatus("连接中断，等待恢复", "warning");
     } finally {
       this.polling = false;
     }
